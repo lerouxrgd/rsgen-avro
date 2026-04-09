@@ -242,6 +242,29 @@ fn gen_chrono_logical_dates() {
 }
 
 #[test]
+fn gen_iso_datetime() {
+    validate_generation(
+        "iso_datetime",
+        Generator::builder().use_iso_datetime(true).build().unwrap(),
+    );
+}
+
+#[test]
+fn gen_iso_datetime_noop_without_flag() {
+    // Same schema, flag off → regular `String` output. Guards against
+    // accidental behaviour change for users not opting in.
+    validate_generation("iso_datetime_plain", Generator::new().unwrap());
+}
+
+#[test]
+fn gen_order_created() {
+    validate_generation(
+        "order_created",
+        Generator::builder().use_iso_datetime(true).build().unwrap(),
+    );
+}
+
+#[test]
 fn gen_record() {
     validate_generation("record", Generator::new().unwrap());
 }

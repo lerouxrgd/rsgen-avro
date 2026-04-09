@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::prelude::*;
 
@@ -42,10 +42,12 @@ impl Generator {
     /// Generates Rust code from an Avro schema [`Source`](Source).
     /// Writes all generated types to the output.
     pub fn generate(&self, source: &Source, output: &mut impl Write) -> Result<()> {
+        let mut iso_datetime_fields: HashSet<(Name, String)> = HashSet::new();
+
         match source {
             Source::Schema(schema) => {
                 let mut deps = deps_stack(schema, vec![]);
-                self.gen_in_order(&mut deps, output)?;
+                self.gen_in_order(&mut deps, iso_datetime_fields, output)?;
             }
 
             Source::Schemas(schemas) => {
@@ -53,13 +55,16 @@ impl Generator {
                     .iter()
                     .fold(vec![], |deps, schema| deps_stack(schema, deps));
 
-                self.gen_in_order(&mut deps, output)?;
+                self.gen_in_order(&mut deps, iso_datetime_fields, output)?;
             }
 
             Source::SchemaStr(raw_schema) => {
+                if self.templater.use_iso_datetime {
+                    iso_datetime_fields = scan_iso_datetime_fields(raw_schema)?;
+                }
                 let schema = Schema::parse_str(raw_schema)?;
                 let mut deps = deps_stack(&schema, vec![]);
-                self.gen_in_order(&mut deps, output)?;
+                self.gen_in_order(&mut deps, iso_datetime_fields, output)?;
             }
 
             Source::GlobPattern(pattern) => {
@@ -78,9 +83,18 @@ impl Generator {
                     }
                 }
 
-                let schemas = &raw_schemas.iter().map(|s| s.as_str()).collect::<Vec<_>>();
-                let schemas = Schema::parse_list(schemas)?;
-                self.generate(&Source::Schemas(&schemas), output)?;
+                if self.templater.use_iso_datetime {
+                    for raw in &raw_schemas {
+                        iso_datetime_fields.extend(scan_iso_datetime_fields(raw)?);
+                    }
+                }
+
+                let schemas_strs = &raw_schemas.iter().map(|s| s.as_str()).collect::<Vec<_>>();
+                let schemas = Schema::parse_list(schemas_strs)?;
+                let mut deps = schemas
+                    .iter()
+                    .fold(vec![], |deps, schema| deps_stack(schema, deps));
+                self.gen_in_order(&mut deps, iso_datetime_fields, output)?;
             }
         }
 
@@ -92,8 +106,15 @@ impl Generator {
     /// * Pops sub-schemas and generate appropriate Rust types
     /// * Keeps tracks of nested schema->name with `GenState` mapping
     /// * Appends generated Rust types to the output
-    fn gen_in_order(&self, deps: &mut Vec<Schema>, output: &mut impl Write) -> Result<()> {
-        let mut gs = GenState::new(deps)?.with_chrono_dates(self.templater.use_chrono_dates);
+    fn gen_in_order(
+        &self,
+        deps: &mut Vec<Schema>,
+        iso_datetime_fields: HashSet<(Name, String)>,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        let mut gs = GenState::new(deps)?
+            .with_chrono_dates(self.templater.use_chrono_dates)
+            .with_iso_datetime_fields(iso_datetime_fields);
 
         if !self.templater.field_overrides.is_empty() {
             // This rechecks no_eq for all schemas, so only do it if there are actually overrides.
@@ -308,6 +329,7 @@ pub struct GeneratorBuilder {
     nullable: bool,
     use_avro_rs_unions: bool,
     use_chrono_dates: bool,
+    use_iso_datetime: bool,
     derive_builders: bool,
     impl_schemas: ImplementAvroSchema,
     extra_derives: Vec<String>,
@@ -321,6 +343,7 @@ impl Default for GeneratorBuilder {
             nullable: false,
             use_avro_rs_unions: false,
             use_chrono_dates: false,
+            use_iso_datetime: false,
             derive_builders: false,
             impl_schemas: ImplementAvroSchema::None,
             extra_derives: vec![],
@@ -436,6 +459,28 @@ impl GeneratorBuilder {
         self
     }
 
+    /// Map `string` fields with `logicalType: "iso_datetime"` to
+    /// `chrono::DateTime<chrono::Utc>`.
+    ///
+    /// `"iso_datetime"` is a non-standard logical type that `apache-avro`
+    /// silently drops while parsing, so this option only takes effect for
+    /// sources that expose the raw JSON to `rsgen-avro`:
+    /// [`Source::SchemaStr`] and [`Source::GlobPattern`]. It is a no-op for
+    /// [`Source::Schema`] and [`Source::Schemas`] because the annotation has
+    /// already been lost by the time a parsed `Schema` reaches the generator.
+    ///
+    /// Detected fields are emitted as `chrono::DateTime<chrono::Utc>` when
+    /// required, `Option<chrono::DateTime<chrono::Utc>>` when nullable (i.e.
+    /// wrapped in a `["null", ...]` union), `Vec<chrono::DateTime<chrono::Utc>>`
+    /// when used as array items, and `Option<Vec<...>>` when a nullable
+    /// array. No `#[serde(with = ...)]` helper is needed: `chrono`'s default
+    /// `Serialize`/`Deserialize` impl for `DateTime<Utc>` uses RFC3339, which
+    /// matches the Avro wire format (a plain string).
+    pub fn use_iso_datetime(mut self, use_iso_datetime: bool) -> GeneratorBuilder {
+        self.use_iso_datetime = use_iso_datetime;
+        self
+    }
+
     /// Adds support to derive builders using the `rust-derive-builder` crate.
     ///
     /// Applies to record structs.
@@ -496,6 +541,7 @@ impl GeneratorBuilder {
         templater.nullable = self.nullable;
         templater.use_avro_rs_unions = self.use_avro_rs_unions;
         templater.use_chrono_dates = self.use_chrono_dates;
+        templater.use_iso_datetime = self.use_iso_datetime;
         templater.derive_builders = self.derive_builders;
         templater.derive_schemas = self.impl_schemas == ImplementAvroSchema::Derive;
         templater.impl_schemas = self.impl_schemas == ImplementAvroSchema::CopyBuildSchema;

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod array_3d;
+pub mod order_created;
 pub mod complex;
 pub mod decimals;
 pub mod enums;
@@ -10,6 +11,8 @@ pub mod enums_multiline_doc;
 pub mod enums_sanitize;
 pub mod fixed;
 pub mod interop;
+pub mod iso_datetime;
+pub mod iso_datetime_plain;
 pub mod logical_dates;
 pub mod chrono_logical_dates;
 pub mod map_default;

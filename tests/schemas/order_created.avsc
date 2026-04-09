@@ -1,0 +1,59 @@
+{
+  "name": "OrderCreated",
+  "type": "record",
+  "doc": "An order has been placed",
+  "namespace": "com.example.orders",
+  "fields": [
+    {
+      "doc": "Order ID",
+      "name": "order_id",
+      "type": {"type": "string", "logicalType": "uuid"}
+    },
+    {
+      "doc": "Date and time the order was placed",
+      "name": "created_at",
+      "type": {"type": "string", "logicalType": "iso_datetime"}
+    },
+    {
+      "doc": "Requested delivery date and time",
+      "name": "scheduled_at",
+      "type": {"type": "string", "logicalType": "iso_datetime"}
+    },
+    {
+      "doc": "Customer who placed the order",
+      "name": "customer",
+      "type": {
+        "type": "record",
+        "name": "Customer",
+        "fields": [
+          {
+            "doc": "Customer full name",
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "doc": "Customer email address",
+            "name": "email",
+            "type": ["null", "string"],
+            "default": null
+          }
+        ]
+      }
+    },
+    {
+      "doc": "Current order status",
+      "name": "status",
+      "type": {
+        "type": "enum",
+        "name": "OrderStatus",
+        "symbols": ["PENDING", "CONFIRMED", "CANCELLED"]
+      }
+    },
+    {
+      "doc": "Optional coupon code applied to the order",
+      "name": "coupon_code",
+      "type": ["null", "string"],
+      "default": null
+    }
+  ]
+}

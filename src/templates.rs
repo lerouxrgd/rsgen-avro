@@ -336,6 +336,148 @@ struct GenUnionVisitor {
     serde_visitor: Option<String>,
 }
 
+/// Walks the raw JSON schema text and returns the set of
+/// `(record name, field name)` pairs whose field type is (or wraps) a
+/// `string` with `logicalType == "iso_datetime"`.
+///
+/// `apache-avro` drops unknown logical types while parsing, so the only way
+/// to detect this custom annotation is to inspect the JSON before it is
+/// handed to the parser. The returned [`Name`]s mirror the namespace
+/// inheritance rules of `apache_avro::schema::Name::parse`, so they compare
+/// equal to the [`Name`]s later produced by `Schema::parse_*`.
+pub(crate) fn scan_iso_datetime_fields(
+    raw_json: &str,
+) -> Result<HashSet<(Name, String)>> {
+    let value: Value = serde_json::from_str(raw_json)
+        .map_err(|e| Error::Template(format!("Failed to parse JSON schema: {e}")))?;
+    let mut out = HashSet::new();
+    scan_value_for_iso_datetime(&value, &None, &mut out);
+    Ok(out)
+}
+
+fn scan_value_for_iso_datetime(
+    value: &Value,
+    enclosing_namespace: &Option<String>,
+    out: &mut HashSet<(Name, String)>,
+) {
+    match value {
+        Value::Object(obj) => {
+            if obj.get("type").and_then(|t| t.as_str()) == Some("record") {
+                let record_name = resolve_record_name(obj, enclosing_namespace);
+                let child_ns = record_name
+                    .namespace
+                    .clone()
+                    .or_else(|| enclosing_namespace.clone());
+                if let Some(Value::Array(fields)) = obj.get("fields") {
+                    for field in fields {
+                        if let Value::Object(field_obj) = field {
+                            let field_name = field_obj
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .unwrap_or("");
+                            if let Some(field_type) = field_obj.get("type") {
+                                if is_iso_datetime_type(field_type) {
+                                    out.insert((
+                                        record_name.clone(),
+                                        field_name.to_string(),
+                                    ));
+                                }
+                                scan_value_for_iso_datetime(field_type, &child_ns, out);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (_, v) in obj {
+                    scan_value_for_iso_datetime(v, enclosing_namespace, out);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                scan_value_for_iso_datetime(v, enclosing_namespace, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_record_name(
+    obj: &serde_json::Map<String, Value>,
+    enclosing_namespace: &Option<String>,
+) -> Name {
+    let raw_name = obj.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let (local_name, ns_from_name) = if let Some((ns, local)) = raw_name.rsplit_once('.') {
+        (local.to_string(), Some(ns.to_string()))
+    } else {
+        (raw_name.to_string(), None)
+    };
+    let namespace = ns_from_name
+        .or_else(|| {
+            obj.get("namespace")
+                .and_then(|n| n.as_str())
+                .map(|s| s.to_string())
+        })
+        .or_else(|| enclosing_namespace.clone())
+        .filter(|ns| !ns.is_empty());
+    Name {
+        name: local_name,
+        namespace,
+    }
+}
+
+/// Maps a parsed `Schema` (where the `iso_datetime` annotation has already
+/// been stripped by `apache-avro`) to the corresponding Rust type string.
+/// Returns `None` for shapes the generator does not handle (e.g. nested
+/// unions or maps).
+fn iso_datetime_rust_type(schema: &Schema) -> Option<String> {
+    const T: &str = "chrono::DateTime<chrono::Utc>";
+    match schema {
+        Schema::String => Some(T.to_string()),
+        Schema::Array(ArraySchema { items, .. }) if matches!(items.as_ref(), Schema::String) => {
+            Some(format!("Vec<{T}>"))
+        }
+        Schema::Union(union)
+            if union.is_nullable()
+                && union.variants().len() == 2
+                && matches!(union.variants()[1], Schema::String) =>
+        {
+            Some(format!("Option<{T}>"))
+        }
+        Schema::Union(union) if union.is_nullable() && union.variants().len() == 2 => {
+            match &union.variants()[1] {
+                Schema::Array(ArraySchema { items, .. })
+                    if matches!(items.as_ref(), Schema::String) =>
+                {
+                    Some(format!("Option<Vec<{T}>>"))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_iso_datetime_type(type_field: &Value) -> bool {
+    match type_field {
+        Value::Object(obj) => {
+            if obj.get("type").and_then(|t| t.as_str()) == Some("string")
+                && obj.get("logicalType").and_then(|l| l.as_str()) == Some("iso_datetime")
+            {
+                return true;
+            }
+            if obj.get("type").and_then(|t| t.as_str()) == Some("array")
+                && let Some(items) = obj.get("items")
+            {
+                return is_iso_datetime_type(items);
+            }
+            false
+        }
+        Value::Array(variants) => variants.iter().any(is_iso_datetime_type),
+        _ => false,
+    }
+}
+
 /// A helper struct for nested schema generation.
 ///
 /// Used to store inner schema String type so that outer schema String type can be created.
@@ -345,6 +487,7 @@ pub struct GenState {
     schemata_by_name: HashMap<Name, Schema>,
     not_eq: HashSet<String>,
     use_chrono_dates: bool,
+    iso_datetime_fields: HashSet<(Name, String)>,
 }
 
 impl GenState {
@@ -364,6 +507,7 @@ impl GenState {
             schemata_by_name,
             not_eq,
             use_chrono_dates: false,
+            iso_datetime_fields: HashSet::new(),
         })
     }
 
@@ -379,6 +523,16 @@ impl GenState {
     pub fn with_chrono_dates(mut self, use_chrono_dates: bool) -> Self {
         self.use_chrono_dates = use_chrono_dates;
         self
+    }
+
+    pub fn with_iso_datetime_fields(mut self, fields: HashSet<(Name, String)>) -> Self {
+        self.iso_datetime_fields = fields;
+        self
+    }
+
+    pub(crate) fn is_iso_datetime_field(&self, record: &Name, field: &str) -> bool {
+        self.iso_datetime_fields
+            .contains(&(record.clone(), field.to_string()))
     }
 
     pub(crate) fn get_schema(&self, name: &Name) -> Option<&Schema> {
@@ -562,6 +716,7 @@ pub struct Templater {
     pub nullable: bool,
     pub use_avro_rs_unions: bool,
     pub use_chrono_dates: bool,
+    pub use_iso_datetime: bool,
     pub derive_builders: bool,
     pub derive_schemas: bool,
     pub impl_schemas: bool,
@@ -586,6 +741,7 @@ impl Templater {
             nullable: false,
             use_avro_rs_unions: false,
             use_chrono_dates: false,
+            use_iso_datetime: false,
             derive_builders: false,
             derive_schemas: false,
             impl_schemas: false,
@@ -735,6 +891,31 @@ impl Templater {
                 } else {
                     schema
                 };
+
+                if gen_state.is_iso_datetime_field(full_name, name) {
+                    let iso_type = iso_datetime_rust_type(schema);
+                    if let Some(type_str) = iso_type {
+                        f.push(name_std.clone());
+                        t.insert(name_std.clone(), type_str);
+                        if let Some(default) = default {
+                            // For a literal RFC3339 string default we need
+                            // to emit a chrono parse call rather than the
+                            // String default produced by `parse_default`.
+                            // Null and empty-array defaults still flow
+                            // through the existing helpers.
+                            let default_str = match (schema, default) {
+                                (Schema::String, Value::String(s)) => format!(
+                                    "chrono::DateTime::parse_from_rfc3339(\"{s}\").unwrap().with_timezone(&chrono::Utc)"
+                                ),
+                                _ => self.parse_default(schema, gen_state, default)?,
+                            };
+                            d.insert(name_std.clone(), default_str);
+                        }
+                        continue;
+                    }
+                    // Fall through to the regular match if the schema shape is
+                    // unexpected (e.g. nested unions). The flag is best-effort.
+                }
 
                 match schema {
                     Schema::Ref { .. } => unreachable!("already resolved above"),

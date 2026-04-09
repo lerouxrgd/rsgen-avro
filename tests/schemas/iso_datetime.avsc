@@ -1,0 +1,29 @@
+{
+  "type": "record",
+  "name": "Event",
+  "namespace": "demo",
+  "doc": "Event with iso_datetime fields",
+  "fields": [
+    {
+      "name": "created_at",
+      "type": {"type": "string", "logicalType": "iso_datetime"}
+    },
+    {
+      "name": "updated_at",
+      "type": ["null", {"type": "string", "logicalType": "iso_datetime"}],
+      "default": null
+    },
+    {
+      "name": "history",
+      "type": {
+        "type": "array",
+        "items": {"type": "string", "logicalType": "iso_datetime"}
+      },
+      "default": []
+    },
+    {
+      "name": "label",
+      "type": "string"
+    }
+  ]
+}
