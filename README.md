@@ -92,9 +92,14 @@ Note also that the `Generator` can be customized with a builder:
 ```rust
 let generator = rsgen_avro::Generator::builder()
     .precision(2)
+    .use_namespace_modules(true) // qualify type names with their Avro namespace (see below)
     .build()
     .unwrap();
 ```
+
+When `use_namespace_modules(true)` is set, types are referenced using their Avro `namespace` as
+a Rust module path, e.g. a record `Event` in namespace `com.example` is referenced as
+`com::example::Event` from types defined in other namespaces.
 
 See [GeneratorBuilder][gen-builder-doc] documentation for all available options.
 
@@ -102,8 +107,9 @@ See [GeneratorBuilder][gen-builder-doc] documentation for all available options.
 
 ## Limitations
 
-- Avro schema `namespace` fields are ignored, therefore record names within a schema
-  (and across schemas) must not conflict (i.e. must be unique).
+- Avro schema `namespace` fields are ignored by default, therefore record names within a
+  schema (and across schemas) must not conflict (i.e. must be unique). Enable
+  `use_namespace_modules` on the `Generator` to take namespaces into account.
 - Rust `Option<T>` are supported through Avro unions having `"null"` in their first
   position only (See [#39](https://github.com/lerouxrgd/rsgen-avro/issues/39))
 

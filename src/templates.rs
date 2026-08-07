@@ -336,6 +336,72 @@ struct GenUnionVisitor {
     serde_visitor: Option<String>,
 }
 
+/// Represents a namespace module path component.
+#[derive(Debug, Clone, Default)]
+pub struct NamespacePath {
+    /// segments like ["com", "equinor", "storm"]
+    pub segments: Vec<String>,
+}
+
+impl NamespacePath {
+    pub fn from_namespace(namespace: &str) -> Option<Self> {
+        if namespace.is_empty() {
+            return None;
+        }
+        Some(Self {
+            segments: namespace
+                .split('.')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        })
+    }
+
+    /// Returns the Rust module path string, e.g., "com::equinor::storm"
+    pub fn rust_path(&self) -> String {
+        if self.segments.is_empty() {
+            String::new()
+        } else {
+            self.segments.join("::")
+        }
+    }
+
+    /// Wraps a type name in the module path, e.g. "com::equinor::storm::MyType"
+    pub fn for_type(&self, type_name: &str) -> String {
+        if self.segments.is_empty() {
+            type_name.to_string()
+        } else {
+            format!("{ns}::{type_name}", ns = self.rust_path())
+        }
+    }
+
+    /// Returns the relative path from module `from` to type `to`, e.g. from
+    /// `["com","a"]` to `["com","b"]` for type "T" gives "super::b::T".
+    /// Returns `type_name` unchanged when both share the same module.
+    pub fn relative_path(from: &Self, to: &Self, type_name: &str) -> String {
+        if from.segments == to.segments {
+            return type_name.to_string();
+        }
+        let mut common = 0;
+        while common < from.segments.len()
+            && common < to.segments.len()
+            && from.segments[common] == to.segments[common]
+        {
+            common += 1;
+        }
+        let mut path = String::new();
+        for _ in common..from.segments.len() {
+            path.push_str("super::");
+        }
+        for segment in &to.segments[common..] {
+            path.push_str(segment);
+            path.push_str("::");
+        }
+        path.push_str(type_name);
+        path
+    }
+}
+
 /// A helper struct for nested schema generation.
 ///
 /// Used to store inner schema String type so that outer schema String type can be created.
@@ -345,13 +411,16 @@ pub struct GenState {
     schemata_by_name: HashMap<Name, Schema>,
     not_eq: HashSet<String>,
     use_chrono_dates: bool,
+    use_namespace_modules: bool,
+    ns_by_name: HashMap<Name, NamespacePath>,
+    pub(super) current_schema_ns: Option<NamespacePath>,
 }
 
 impl GenState {
-    pub fn new(deps: &[Schema]) -> Result<Self> {
+    pub fn new(deps: &[(Schema, Option<NamespacePath>)]) -> Result<Self> {
         let schemata_by_name: HashMap<Name, Schema> = deps
             .iter()
-            .filter_map(|s| match s {
+            .filter_map(|(s, _)| match s {
                 Schema::Record(RecordSchema { name, .. })
                 | Schema::Fixed(FixedSchema { name, .. })
                 | Schema::Enum(EnumSchema { name, .. }) => Some((name.clone(), s.clone())),
@@ -359,23 +428,39 @@ impl GenState {
             })
             .collect::<HashMap<_, _>>();
         let not_eq = Self::get_not_eq_schemata(deps, &schemata_by_name, &HashMap::new())?;
+        let ns_by_name: HashMap<Name, NamespacePath> = schemata_by_name
+            .keys()
+            .map(|n| {
+                let namespace = n.namespace.as_deref().unwrap_or_default();
+                let path = NamespacePath::from_namespace(namespace).unwrap_or_default();
+                (n.clone(), path)
+            })
+            .collect::<HashMap<_, _>>();
         Ok(GenState {
             types_by_schema: HashMap::new(),
             schemata_by_name,
             not_eq,
             use_chrono_dates: false,
+            use_namespace_modules: false,
+            ns_by_name,
+            current_schema_ns: None,
         })
     }
 
     pub fn with_field_overrides(
         mut self,
-        deps: &[Schema],
+        deps: &[(Schema, Option<NamespacePath>)],
         field_overrides: &HashMap<Name, Vec<FieldOverride>>,
     ) -> Result<Self> {
         self.not_eq = Self::get_not_eq_schemata(deps, &self.schemata_by_name, field_overrides)?;
         Ok(self)
     }
 
+    /// Sets whether to use namespace modules.
+    pub(super) fn with_namespace_modules(mut self, use_namespace_modules: bool) -> Self {
+        self.use_namespace_modules = use_namespace_modules;
+        self
+    }
     pub fn with_chrono_dates(mut self, use_chrono_dates: bool) -> Self {
         self.use_chrono_dates = use_chrono_dates;
         self
@@ -395,6 +480,25 @@ impl GenState {
     pub fn get_type(&self, schema: &Schema) -> Option<&String> {
         let k = serde_json::to_string(schema).expect("Unexpected invalid schema");
         self.types_by_schema.get(&k)
+    }
+
+    /// Resolves the type name with namespace module qualification.
+    ///
+    /// Types are referenced relative to the module of the currently generated
+    /// type, so the generated code compiles regardless of where it is included.
+    pub fn resolve_type_name(&self, full_name: &Name, base_type_name: &str) -> String {
+        if !self.use_namespace_modules {
+            return base_type_name.to_string();
+        }
+        let Some(ref_type_ns) = self.ns_by_name.get(full_name) else {
+            return base_type_name.to_string();
+        };
+        match &self.current_schema_ns {
+            Some(current_ns) => {
+                NamespacePath::relative_path(current_ns, ref_type_ns, base_type_name)
+            }
+            None => ref_type_ns.for_type(base_type_name),
+        }
     }
 
     /// Checks that schema does not contains nested type which does not implement Eq trait.
@@ -521,13 +625,13 @@ impl GenState {
 
     /// Fill HashSet with schemata that contains type which does not implement Eq
     fn get_not_eq_schemata(
-        deps: &[Schema],
+        deps: &[(Schema, Option<NamespacePath>)],
         schemata_by_name: &HashMap<Name, Schema>,
         field_overrides: &HashMap<Name, Vec<FieldOverride>>,
     ) -> Result<HashSet<String>> {
         let mut schemata_not_eq = HashSet::new();
         let mut outer_not_eq = HashMap::new();
-        for dep in deps {
+        for (dep, _) in deps {
             let mut inner_not_eq = HashMap::new();
             let not_eq = Self::deep_search_not_eq(
                 dep,
@@ -562,6 +666,7 @@ pub struct Templater {
     pub nullable: bool,
     pub use_avro_rs_unions: bool,
     pub use_chrono_dates: bool,
+    pub use_namespace_modules: bool,
     pub derive_builders: bool,
     pub derive_schemas: bool,
     pub impl_schemas: bool,
@@ -586,6 +691,7 @@ impl Templater {
             nullable: false,
             use_avro_rs_unions: false,
             use_chrono_dates: false,
+            use_namespace_modules: false,
             derive_builders: false,
             derive_schemas: false,
             impl_schemas: false,
@@ -728,12 +834,20 @@ impl Templater {
                     continue;
                 }
 
-                let schema = if let Schema::Ref { name } = schema {
-                    gen_state.get_schema(name).ok_or_else(|| {
-                        Error::Template(format!("Schema reference '{name:?}' cannot be resolved"))
-                    })?
+                let boxed = if let Schema::Ref { name } = schema {
+                    if let Some(s) = gen_state.get_schema(name) {
+                        Some(Box::new((*s).clone()))
+                    } else {
+                        return Err(Error::Template(format!(
+                            "Schema reference '{name:?}' cannot be resolved",
+                        )));
+                    }
                 } else {
-                    schema
+                    None
+                };
+                let schema: &Schema = match boxed {
+                    Some(ref b) => b.as_ref(),
+                    None => schema,
                 };
 
                 match schema {
@@ -915,17 +1029,15 @@ impl Templater {
                         }
                     }
 
-                    Schema::Fixed(FixedSchema {
-                        name: Name { name: f_name, .. },
-                        ..
-                    }) => {
-                        let f_name = sanitize(f_name.to_upper_camel_case());
+                    Schema::Fixed(FixedSchema { name, .. }) => {
+                        let f_name = name.name.to_upper_camel_case();
+                        let resolved_name = gen_state.resolve_type_name(name, &f_name);
                         f.push(name_std.clone());
                         w.insert(
                             name_std.clone(),
                             "apache_avro::serde_avro_fixed".to_string(),
                         );
-                        t.insert(name_std.clone(), f_name.clone());
+                        t.insert(name_std.clone(), resolved_name.clone());
                         if let Some(default) = default {
                             let default = self.parse_default(schema, gen_state, default)?;
                             d.insert(name_std.clone(), default);
@@ -958,26 +1070,22 @@ impl Templater {
                         }
                     },
 
-                    Schema::Record(RecordSchema {
-                        name: Name { name: r_name, .. },
-                        ..
-                    }) => {
-                        let r_name = sanitize(r_name.to_upper_camel_case());
+                    Schema::Record(RecordSchema { name, .. }) => {
+                        let r_name = name.name.to_upper_camel_case();
+                        let resolved_name = gen_state.resolve_type_name(name, &r_name);
                         f.push(name_std.clone());
-                        t.insert(name_std.clone(), r_name.clone());
+                        t.insert(name_std.clone(), resolved_name.clone());
                         if let Some(default) = default {
                             let default = self.parse_default(schema, gen_state, default)?;
                             d.insert(name_std.clone(), default);
                         }
                     }
 
-                    Schema::Enum(EnumSchema {
-                        name: Name { name: e_name, .. },
-                        ..
-                    }) => {
-                        let e_name = sanitize(e_name.to_upper_camel_case());
+                    Schema::Enum(EnumSchema { name, .. }) => {
+                        let e_name = name.name.to_upper_camel_case();
+                        let resolved_name = gen_state.resolve_type_name(name, &e_name);
                         f.push(name_std.clone());
-                        t.insert(name_std.clone(), e_name);
+                        t.insert(name_std.clone(), resolved_name);
                         if let Some(default) = default {
                             let default = self.parse_default(schema, gen_state, default)?;
                             d.insert(name_std.clone(), default);
@@ -1122,23 +1230,20 @@ impl Templater {
                     Schema::Union(union) => {
                         format!("{u}({u})", u = union_type(union, gen_state, false)?)
                     }
-                    Schema::Record(RecordSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => {
-                        format!("{rec}({rec})", rec = name.to_upper_camel_case())
+                    Schema::Record(RecordSchema { name, .. }) => {
+                        let r_name = name.name.to_upper_camel_case();
+                        let t = gen_state.resolve_type_name(name, &r_name);
+                        format!("{v}({t})", v = sanitize(r_name.clone()))
                     }
-                    Schema::Enum(EnumSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => {
-                        format!("{e}({e})", e = sanitize(name.to_upper_camel_case()))
+                    Schema::Enum(EnumSchema { name, .. }) => {
+                        let e_name = sanitize(name.name.to_upper_camel_case());
+                        let t = gen_state.resolve_type_name(name, &e_name);
+                        format!("{v}({t})", v = e_name)
                     }
-                    Schema::Fixed(FixedSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => {
-                        format!("{f}({f})", f = sanitize(name.to_upper_camel_case()))
+                    Schema::Fixed(FixedSchema { name, .. }) => {
+                        let f_name = sanitize(name.name.to_upper_camel_case());
+                        let t = gen_state.resolve_type_name(name, &f_name);
+                        format!("{v}({t})", v = f_name)
                     }
                     Schema::Decimal { .. } => "Decimal(apache_avro::Decimal)".into(),
                     Schema::BigDecimal => "BigDecimal(apache_avro::BigDecimal)".into(),
@@ -1173,14 +1278,30 @@ impl Templater {
                 symbols.push(symbol_str);
 
                 match sc {
-                    Schema::Record(RecordSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => visitors.push(GenUnionVisitor {
-                        variant: name.to_upper_camel_case(),
-                        rust_type: name.to_upper_camel_case(),
-                        serde_visitor: None,
-                    }),
+                    Schema::Record(RecordSchema { name: full, .. }) => {
+                        let r_name = full.name.to_upper_camel_case();
+                        visitors.push(GenUnionVisitor {
+                            variant: r_name.clone(),
+                            rust_type: gen_state.resolve_type_name(full, &r_name),
+                            serde_visitor: None,
+                        });
+                    }
+                    Schema::Enum(EnumSchema { name: full, .. }) => {
+                        let e_name = full.name.to_upper_camel_case();
+                        visitors.push(GenUnionVisitor {
+                            variant: e_name.clone(),
+                            rust_type: gen_state.resolve_type_name(full, &e_name),
+                            serde_visitor: None,
+                        });
+                    }
+                    Schema::Fixed(FixedSchema { name: full, .. }) => {
+                        let f_name = full.name.to_upper_camel_case();
+                        visitors.push(GenUnionVisitor {
+                            variant: f_name.clone(),
+                            rust_type: gen_state.resolve_type_name(full, &f_name),
+                            serde_visitor: None,
+                        });
+                    }
                     Schema::Boolean => visitors.push(GenUnionVisitor {
                         variant: String::from("Boolean"),
                         rust_type: String::from("bool"),
@@ -1604,32 +1725,33 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
         Schema::BigDecimal => "Vec<apache_avro::BigDecimal>".into(),
         Schema::Duration => "Vec<apache_avro::Duration>".into(),
 
-        Schema::Fixed(FixedSchema {
-            name: Name { name: f_name, .. },
-            ..
-        }) => {
-            let f_name = sanitize(f_name.to_upper_camel_case());
-            format!("Vec<{f_name}>")
+        Schema::Fixed(FixedSchema { name, .. }) => {
+            let f_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &f_name);
+            format!("Vec<{resolved_name}>")
         }
 
         Schema::Array(..) | Schema::Map(..) | Schema::Union(..) => {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Vec<{nested_type}>")
         }
 
-        Schema::Record(RecordSchema {
-            name: Name { name, .. },
-            ..
-        })
-        | Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => format!("Vec<{}>", &sanitize(name.to_upper_camel_case())),
+        Schema::Record(RecordSchema { name, .. }) => {
+            let r_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &r_name);
+            format!("Vec<{resolved_name}>")
+        }
+
+        Schema::Enum(EnumSchema { name, .. }) => {
+            let e_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &e_name);
+            format!("Vec<{resolved_name}>")
+        }
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1681,32 +1803,33 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
         Schema::BigDecimal => map_of("apache_avro::BigDecimal"),
         Schema::Duration => map_of("apache_avro::Duration"),
 
-        Schema::Fixed(FixedSchema {
-            name: Name { name: f_name, .. },
-            ..
-        }) => {
-            let f_name = sanitize(f_name.to_upper_camel_case());
-            map_of(&f_name)
+        Schema::Fixed(FixedSchema { name, .. }) => {
+            let f_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &f_name);
+            map_of(&resolved_name)
         }
 
         Schema::Array(..) | Schema::Map(..) | Schema::Union(..) => {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             map_of(nested_type)
         }
 
-        Schema::Record(RecordSchema {
-            name: Name { name, .. },
-            ..
-        })
-        | Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => map_of(&sanitize(name.to_upper_camel_case())),
+        Schema::Record(RecordSchema { name, .. }) => {
+            let r_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &r_name);
+            map_of(&resolved_name)
+        }
+
+        Schema::Enum(EnumSchema { name, .. }) => {
+            let e_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &e_name);
+            map_of(&resolved_name)
+        }
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1844,19 +1967,17 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
         Schema::BigDecimal => "Option<apache_avro::BigDecimal>".into(),
         Schema::Duration => "Option<apache_avro::Duration>".into(),
 
-        Schema::Fixed(FixedSchema {
-            name: Name { name: f_name, .. },
-            ..
-        }) => {
-            let f_name = sanitize(f_name.to_upper_camel_case());
-            format!("Option<{f_name}>")
+        Schema::Fixed(FixedSchema { name, .. }) => {
+            let f_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &f_name);
+            format!("Option<{resolved_name}>")
         }
 
         Schema::Array(..) | Schema::Map(..) | Schema::Union(..) => {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Option<{nested_type}>")
@@ -1864,19 +1985,24 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
 
         Schema::Record(rec) => {
             let schema = Schema::Record(rec.clone());
+            let r_name = rec.name.name.to_upper_camel_case();
             if find_recursion(&rec.name, &schema) {
                 format!(
                     "Option<Box<{}>>",
-                    &sanitize(rec.name.name.to_upper_camel_case())
+                    gen_state.resolve_type_name(&rec.name, &r_name)
                 )
             } else {
-                format!("Option<{}>", &sanitize(rec.name.name.to_upper_camel_case()))
+                format!(
+                    "Option<{}>",
+                    gen_state.resolve_type_name(&rec.name, &r_name)
+                )
             }
         }
-        Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => format!("Option<{}>", &sanitize(name.to_upper_camel_case())),
+        Schema::Enum(EnumSchema { name, .. }) => {
+            let e_name = name.name.to_upper_camel_case();
+            let resolved_name = gen_state.resolve_type_name(name, &e_name);
+            format!("Option<{resolved_name}>")
+        }
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1899,10 +2025,8 @@ fn find_recursion(name: &Name, schema: &Schema) -> bool {
                 }
             }
         }
-        Schema::Ref { name: r_name } => {
-            if r_name == name {
-                return true;
-            }
+        Schema::Ref { name: r_name } if r_name == name => {
+            return true;
         }
         _ => {}
     }
