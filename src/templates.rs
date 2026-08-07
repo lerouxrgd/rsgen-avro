@@ -1721,7 +1721,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Vec<{nested_type}>")
@@ -1799,7 +1799,7 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             map_of(nested_type)
@@ -1963,7 +1963,7 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Option<{nested_type}>")
@@ -2011,10 +2011,8 @@ fn find_recursion(name: &Name, schema: &Schema) -> bool {
                 }
             }
         }
-        Schema::Ref { name: r_name } => {
-            if r_name == name {
-                return true;
-            }
+        Schema::Ref { name: r_name } if r_name == name => {
+            return true;
         }
         _ => {}
     }
