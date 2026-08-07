@@ -383,8 +383,8 @@ fn gen_cross_namespace_record_field() {
         .unwrap();
     let code = String::from_utf8(buf).unwrap();
     assert!(
-        code.contains("pub child: x::y::Child"),
-        "Expected namespace-qualified path 'x::y::Child' but generated: {}",
+        code.contains("pub child: super::super::x::y::Child"),
+        "Expected namespace-qualified path 'super::super::x::y::Child' but generated: {}",
         code
     );
     assert!(

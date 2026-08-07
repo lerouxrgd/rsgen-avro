@@ -374,6 +374,32 @@ impl NamespacePath {
             format!("{ns}::{type_name}", ns = self.rust_path())
         }
     }
+
+    /// Returns the relative path from module `from` to type `to`, e.g. from
+    /// `["com","a"]` to `["com","b"]` for type "T" gives "super::b::T".
+    /// Returns `type_name` unchanged when both share the same module.
+    pub fn relative_path(from: &Self, to: &Self, type_name: &str) -> String {
+        if from.segments == to.segments {
+            return type_name.to_string();
+        }
+        let mut common = 0;
+        while common < from.segments.len()
+            && common < to.segments.len()
+            && from.segments[common] == to.segments[common]
+        {
+            common += 1;
+        }
+        let mut path = String::new();
+        for _ in common..from.segments.len() {
+            path.push_str("super::");
+        }
+        for segment in &to.segments[common..] {
+            path.push_str(segment);
+            path.push_str("::");
+        }
+        path.push_str(type_name);
+        path
+    }
 }
 
 /// A helper struct for nested schema generation.
@@ -457,33 +483,21 @@ impl GenState {
     }
 
     /// Resolves the type name with namespace module qualification.
+    ///
+    /// Types are referenced relative to the module of the currently generated
+    /// type, so the generated code compiles regardless of where it is included.
     pub fn resolve_type_name(&self, full_name: &Name, base_type_name: &str) -> String {
         if !self.use_namespace_modules {
             return base_type_name.to_string();
         }
-        let concordance = match &self.current_schema_ns {
-            Some(ns) => ns.clone(),
-            None => match self.ns_by_name.get(full_name) {
-                Some(ref_type_ns) => {
-                    let has_other_ns = self
-                        .ns_by_name
-                        .values()
-                        .any(|ns| ns.segments != ref_type_ns.segments);
-                    if has_other_ns {
-                        return ref_type_ns.for_type(base_type_name);
-                    }
-                    ref_type_ns.clone()
-                }
-                None => return base_type_name.to_string(),
-            },
-        };
         let Some(ref_type_ns) = self.ns_by_name.get(full_name) else {
             return base_type_name.to_string();
         };
-        if concordance.segments == ref_type_ns.segments {
-            base_type_name.to_string()
-        } else {
-            ref_type_ns.for_type(base_type_name)
+        match &self.current_schema_ns {
+            Some(current_ns) => {
+                NamespacePath::relative_path(current_ns, ref_type_ns, base_type_name)
+            }
+            None => ref_type_ns.for_type(base_type_name),
         }
     }
 

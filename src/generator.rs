@@ -106,23 +106,46 @@ impl Generator {
             gs = gs.with_field_overrides(deps, &self.templater.field_overrides)?;
         }
 
+        // When namespace modules are enabled, generated types are grouped by
+        // their namespace and wrapped in `pub mod` blocks so that qualified
+        // references resolve. Otherwise the output stays flat.
+        let mut modules = ModuleTree::default();
+
         while let Some((s, scope)) = deps.pop() {
-            gs.current_schema_ns = scope;
+            gs.current_schema_ns = scope.clone();
             match s {
                 // Simply generate code
                 Schema::Fixed { .. } => {
                     let code = &self.templater.str_fixed(&s)?;
-                    output.write_all(code.as_bytes())?
+                    emit(
+                        &mut modules,
+                        output,
+                        &scope,
+                        code,
+                        self.templater.use_namespace_modules,
+                    )?;
                 }
                 Schema::Enum { .. } => {
                     let code = &self.templater.str_enum(&s)?;
-                    output.write_all(code.as_bytes())?
+                    emit(
+                        &mut modules,
+                        output,
+                        &scope,
+                        code,
+                        self.templater.use_namespace_modules,
+                    )?;
                 }
 
                 // Generate code with potentially nested types
                 Schema::Record { .. } => {
                     let code = &self.templater.str_record(&s, &gs)?;
-                    output.write_all(code.as_bytes())?
+                    emit(
+                        &mut modules,
+                        output,
+                        &scope,
+                        code,
+                        self.templater.use_namespace_modules,
+                    )?;
                 }
 
                 // Register inner type for it to be used as a nested type later
@@ -145,7 +168,13 @@ impl Generator {
                         || (!union.is_nullable() && !union.variants().is_empty())
                     {
                         let code = &self.templater.str_union_enum(&s, &gs)?;
-                        output.write_all(code.as_bytes())?
+                        emit(
+                            &mut modules,
+                            output,
+                            &scope,
+                            code,
+                            self.templater.use_namespace_modules,
+                        )?;
                     }
 
                     // Register inner union for it to be used as a nested type later
@@ -157,6 +186,69 @@ impl Generator {
             }
         }
 
+        if self.templater.use_namespace_modules {
+            modules.render(output)?;
+        }
+        Ok(())
+    }
+}
+
+/// Emits a generated code chunk either into the namespace module tree or
+/// directly to the output when namespace modules are disabled.
+fn emit(
+    modules: &mut ModuleTree,
+    output: &mut impl Write,
+    scope: &Option<NamespacePath>,
+    code: &str,
+    use_namespace_modules: bool,
+) -> Result<()> {
+    if use_namespace_modules {
+        modules.insert(
+            scope.as_ref().map(|p| p.segments.as_slice()).unwrap_or(&[]),
+            code,
+        );
+        Ok(())
+    } else {
+        output.write_all(code.as_bytes())?;
+        Ok(())
+    }
+}
+
+/// A tree of generated code chunks grouped by namespace module path.
+#[derive(Default)]
+struct ModuleTree {
+    children: std::collections::BTreeMap<String, ModuleTree>,
+    chunks: Vec<String>,
+}
+
+impl ModuleTree {
+    /// Inserts `code` into the module identified by `segments`.
+    fn insert(&mut self, segments: &[String], code: &str) {
+        if segments.is_empty() {
+            self.chunks.push(code.to_string());
+            return;
+        }
+        let node = self.children.entry(segments[0].clone()).or_default();
+        node.insert(&segments[1..], code);
+    }
+
+    /// Renders the module tree as nested `pub mod` blocks with the code chunks
+    /// at the leaves. Modules are emitted in sorted order; chunks at a given
+    /// level are emitted before its submodules.
+    fn render(&self, output: &mut impl Write) -> Result<()> {
+        self.render_at(output, 0)
+    }
+
+    fn render_at(&self, output: &mut impl Write, indent: usize) -> Result<()> {
+        let pad = "    ".repeat(indent);
+        for chunk in &self.chunks {
+            write!(output, "{chunk}")?;
+        }
+        for (name, child) in &self.children {
+            writeln!(output, "{pad}pub mod {name} {{")?;
+            child.render_at(output, indent + 1)?;
+            writeln!(output, "{pad}}}")?;
+        }
         Ok(())
     }
 }
