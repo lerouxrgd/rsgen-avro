@@ -1,0 +1,9 @@
+{
+  "type": "record",
+  "name": "OuterRecord",
+  "namespace": "com.vehicle",
+  "fields": [
+    {"name": "vehicleType", "type": {"type": "enum", "name": "VehicleType", "namespace": "common.types", "symbols": ["CAR", "TRUCK", "BIKE"]}},
+    {"name": "description", "type": "string"}
+  ]
+}

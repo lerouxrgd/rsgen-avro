@@ -92,15 +92,22 @@ impl Generator {
     /// * Pops sub-schemas and generate appropriate Rust types
     /// * Keeps tracks of nested schema->name with `GenState` mapping
     /// * Appends generated Rust types to the output
-    fn gen_in_order(&self, deps: &mut Vec<Schema>, output: &mut impl Write) -> Result<()> {
-        let mut gs = GenState::new(deps)?.with_chrono_dates(self.templater.use_chrono_dates);
+    fn gen_in_order(
+        &self,
+        deps: &mut Vec<(Schema, Option<NamespacePath>)>,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        let mut gs = GenState::new(deps)?
+            .with_chrono_dates(self.templater.use_chrono_dates)
+            .with_namespace_modules(self.templater.use_namespace_modules);
 
         if !self.templater.field_overrides.is_empty() {
             // This rechecks no_eq for all schemas, so only do it if there are actually overrides.
             gs = gs.with_field_overrides(deps, &self.templater.field_overrides)?;
         }
 
-        while let Some(s) = deps.pop() {
+        while let Some((s, scope)) = deps.pop() {
+            gs.current_schema_ns = scope;
             match s {
                 // Simply generate code
                 Schema::Fixed { .. } => {
@@ -158,15 +165,27 @@ impl Generator {
 /// Explores nested `schema`s in a breadth-first fashion, pushing them on a stack at the
 /// same time in order to have them ordered.  It is similar to traversing the `schema`
 /// tree in a post-order fashion.
-fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
-    fn push_unique(deps: &mut Vec<Schema>, s: Schema) {
+///
+/// Each dependency is paired with the namespace scope in which it is generated:
+/// named types (Record, Enum, Fixed) generate under their own namespace, while
+/// anonymous containers (Union, Array, Map) generate under the namespace of the
+/// enclosing named type.
+fn deps_stack(
+    schema: &Schema,
+    mut deps: Vec<(Schema, Option<NamespacePath>)>,
+) -> Vec<(Schema, Option<NamespacePath>)> {
+    fn push_unique(
+        deps: &mut Vec<(Schema, Option<NamespacePath>)>,
+        s: Schema,
+        scope: Option<NamespacePath>,
+    ) {
         // Check if the schema is already in the stack.
         // For named types (Record, Enum, Fixed), we check if the name is the same.
         // This is important because sometimes `apache-avro` produces unequal schema objects
         // for the same named type (e.g. when resolving references or loading from different files),
         // which would result in duplicate code generation if we only checked for object equality.
         // For other types, we fallback to object equality.
-        let existing = deps.iter().position(|d| match (d, &s) {
+        let existing = deps.iter().position(|(d, _)| match (d, &s) {
             (Schema::Record(r1), Schema::Record(r2)) => r1.name == r2.name,
             (Schema::Enum(e1), Schema::Enum(e2)) => e1.name == e2.name,
             (Schema::Fixed(f1), Schema::Fixed(f2)) => f1.name == f2.name,
@@ -176,28 +195,45 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
         if let Some(i) = existing {
             deps.remove(i);
         }
-        deps.push(s);
+        deps.push((s, scope));
+    }
+
+    fn own_namespace(schema: &Schema) -> Option<NamespacePath> {
+        match schema {
+            Schema::Fixed(f) => {
+                NamespacePath::from_namespace(f.name.namespace.as_deref().unwrap_or_default())
+            }
+            Schema::Enum(e) => {
+                NamespacePath::from_namespace(e.name.namespace.as_deref().unwrap_or_default())
+            }
+            Schema::Record(r) => {
+                NamespacePath::from_namespace(r.name.namespace.as_deref().unwrap_or_default())
+            }
+            _ => None,
+        }
     }
 
     let mut q = VecDeque::new();
 
-    q.push_back(schema);
-    while !q.is_empty() {
-        let s = q.pop_front().unwrap();
+    q.push_back((schema.clone(), None));
+    while let Some((s, scope)) = q.pop_front() {
+        // The namespace scope in which schemas nested in `s` are declared. Named types
+        // introduce their own scope; anonymous containers inherit the enclosing scope.
+        let nested_scope = own_namespace(&s).or_else(|| scope.clone());
 
-        match s {
+        match &s {
             // No nested schemas, add them to the result stack
-            Schema::Enum { .. } => push_unique(&mut deps, s.clone()),
-            Schema::Fixed { .. } => push_unique(&mut deps, s.clone()),
+            Schema::Enum { .. } => push_unique(&mut deps, s.clone(), nested_scope),
+            Schema::Fixed { .. } => push_unique(&mut deps, s.clone(), nested_scope),
             Schema::Decimal(DecimalSchema { inner, .. })
                 if matches!(inner.as_ref(), Schema::Fixed { .. }) =>
             {
-                push_unique(&mut deps, s.clone())
+                push_unique(&mut deps, s.clone(), scope)
             }
 
             // Explore the record fields for potentially nested schemas
             Schema::Record(RecordSchema { fields, .. }) => {
-                push_unique(&mut deps, s.clone());
+                push_unique(&mut deps, s.clone(), nested_scope.clone());
 
                 let by_pos = fields
                     .iter()
@@ -207,11 +243,15 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
                 while let Some(RecordField { schema: sr, .. }) = by_pos.get(&i) {
                     match sr {
                         // No nested schemas, add them to the result stack
-                        Schema::Fixed { .. } => push_unique(&mut deps, sr.clone()),
-                        Schema::Enum { .. } => push_unique(&mut deps, sr.clone()),
+                        Schema::Fixed { .. } => {
+                            push_unique(&mut deps, sr.clone(), own_namespace(sr))
+                        }
+                        Schema::Enum { .. } => {
+                            push_unique(&mut deps, sr.clone(), own_namespace(sr))
+                        }
 
                         // Push to the exploration queue for further checks
-                        Schema::Record { .. } => q.push_back(sr),
+                        Schema::Record { .. } => q.push_back((sr.clone(), nested_scope.clone())),
 
                         // Push to the exploration queue, depending on the inner schema format
                         Schema::Map(MapSchema { types: sc, .. })
@@ -222,8 +262,8 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
                             | Schema::Map(..)
                             | Schema::Array(..)
                             | Schema::Union(..) => {
-                                q.push_back(sc);
-                                push_unique(&mut deps, s.clone());
+                                q.push_back(((**sc).clone(), nested_scope.clone()));
+                                push_unique(&mut deps, s.clone(), nested_scope.clone());
                             }
                             _ => (),
                         },
@@ -231,7 +271,7 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
                             if (union.is_nullable() && union.variants().len() > 2)
                                 || (!union.is_nullable() && !union.variants().is_empty())
                             {
-                                push_unique(&mut deps, sr.clone());
+                                push_unique(&mut deps, sr.clone(), nested_scope.clone());
                             }
 
                             union.variants().iter().for_each(|sc| match sc {
@@ -241,8 +281,8 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
                                 | Schema::Map(..)
                                 | Schema::Array(..)
                                 | Schema::Union(..) => {
-                                    q.push_back(sc);
-                                    push_unique(&mut deps, sc.clone());
+                                    q.push_back((sc.clone(), nested_scope.clone()));
+                                    push_unique(&mut deps, sc.clone(), own_namespace(sc));
                                 }
 
                                 _ => (),
@@ -264,18 +304,18 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
                 | Schema::Map(..)
                 | Schema::Array(..)
                 | Schema::Union(..) => {
-                    q.push_back(sc.as_ref());
-                    push_unique(&mut deps, s.clone());
+                    q.push_back(((**sc).clone(), nested_scope.clone()));
+                    push_unique(&mut deps, s.clone(), scope);
                 }
                 // ... Not nested, can be pushed to the result stack
-                _ => push_unique(&mut deps, s.clone()),
+                _ => push_unique(&mut deps, s, scope),
             },
 
             Schema::Union(union) => {
                 if (union.is_nullable() && union.variants().len() > 2)
                     || (!union.is_nullable() && union.variants().len() > 1)
                 {
-                    push_unique(&mut deps, s.clone());
+                    push_unique(&mut deps, s.clone(), scope.clone());
                 }
 
                 union.variants().iter().for_each(|sc| match sc {
@@ -286,11 +326,11 @@ fn deps_stack(schema: &Schema, mut deps: Vec<Schema>) -> Vec<Schema> {
                     | Schema::Map(..)
                     | Schema::Array(..)
                     | Schema::Union(..) => {
-                        q.push_back(sc);
-                        push_unique(&mut deps, s.clone());
+                        q.push_back((sc.clone(), nested_scope.clone()));
+                        push_unique(&mut deps, s.clone(), scope.clone());
                     }
                     // ... Not nested, can be pushed to the result stack
-                    _ => push_unique(&mut deps, s.clone()),
+                    _ => push_unique(&mut deps, s.clone(), scope.clone()),
                 });
             }
 
@@ -308,6 +348,7 @@ pub struct GeneratorBuilder {
     nullable: bool,
     use_avro_rs_unions: bool,
     use_chrono_dates: bool,
+    use_namespace_modules: bool,
     derive_builders: bool,
     impl_schemas: ImplementAvroSchema,
     extra_derives: Vec<String>,
@@ -321,6 +362,7 @@ impl Default for GeneratorBuilder {
             nullable: false,
             use_avro_rs_unions: false,
             use_chrono_dates: false,
+            use_namespace_modules: false,
             derive_builders: false,
             impl_schemas: ImplementAvroSchema::None,
             extra_derives: vec![],
@@ -489,6 +531,14 @@ impl GeneratorBuilder {
         self
     }
 
+    /// Qualify cross-namespace type references with their Avro namespace, e.g. a record
+    /// `Event` in namespace `com.example` is referenced as `com::example::Event` from types
+    /// defined in other namespaces. Disabled by default, in which case namespaces are ignored.
+    pub fn use_namespace_modules(mut self, use_namespace_modules: bool) -> GeneratorBuilder {
+        self.use_namespace_modules = use_namespace_modules;
+        self
+    }
+
     /// Create a [`Generator`](Generator) with the builder parameters.
     pub fn build(self) -> Result<Generator> {
         let mut templater = Templater::new()?;
@@ -496,6 +546,7 @@ impl GeneratorBuilder {
         templater.nullable = self.nullable;
         templater.use_avro_rs_unions = self.use_avro_rs_unions;
         templater.use_chrono_dates = self.use_chrono_dates;
+        templater.use_namespace_modules = self.use_namespace_modules;
         templater.derive_builders = self.derive_builders;
         templater.derive_schemas = self.impl_schemas == ImplementAvroSchema::Derive;
         templater.impl_schemas = self.impl_schemas == ImplementAvroSchema::CopyBuildSchema;
@@ -539,17 +590,17 @@ mod tests {
         let schema = Schema::parse_str(raw_schema).unwrap();
         let mut deps = deps_stack(&schema, vec![]);
 
-        let s = deps.pop().unwrap();
+        let (s, _) = deps.pop().unwrap();
         assert!(
             matches!(s, Schema::Enum(EnumSchema{ name: Name { ref name, ..}, ..}) if name == "Country")
         );
 
-        let s = deps.pop().unwrap();
+        let (s, _) = deps.pop().unwrap();
         assert!(
             matches!(s, Schema::Record(RecordSchema{ name: Name { ref name, ..}, ..}) if name == "Address")
         );
 
-        let s = deps.pop().unwrap();
+        let (s, _) = deps.pop().unwrap();
         assert!(
             matches!(s, Schema::Record(RecordSchema{ name: Name { ref name, ..}, ..}) if name == "User")
         );

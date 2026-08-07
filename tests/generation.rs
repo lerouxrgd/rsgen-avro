@@ -337,6 +337,289 @@ fn gen_two_extra_derives() {
 }
 
 #[test]
+fn gen_cross_namespace_enum() {
+    let schema = r#"{
+        "type": "record",
+        "name": "OuterRecord",
+        "namespace": "com.vehicle",
+        "fields": [
+            {"name": "vehicleType", "type": {"type": "enum", "name": "VehicleType", "namespace": "common.types", "symbols": ["CAR", "TRUCK", "BIKE"]}},
+            {"name": "description", "type": "string"}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("common::types::VehicleType"),
+        "Expected namespace-qualified path 'common::types::VehicleType' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_record_field() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Parent",
+        "namespace": "a.b",
+        "fields": [
+            {"name": "child", "type": {"type": "record", "name": "Child", "namespace": "x.y", "fields": [{"name": "id", "type": "long"}]}}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("pub child: x::y::Child"),
+        "Expected namespace-qualified path 'x::y::Child' but generated: {}",
+        code
+    );
+    assert!(
+        code.contains(
+            "#[derive(Debug, PartialEq, Eq, Clone, serde::Deserialize, serde::Serialize)]"
+        ),
+        "Expected derive macros but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_array_of_record() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Container",
+        "namespace": "app",
+        "fields": [
+            {"name": "items", "type": {"type": "array", "items": {"type": "record", "name": "Item", "namespace": "shared", "fields": [{"name": "val", "type": "string"}]}}}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("shared::Item"),
+        "Expected namespace-qualified path 'shared::Item' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_union_with_records() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Container",
+        "namespace": "app",
+        "fields": [
+            {"name": "payload", "type": [
+                {"type": "record", "name": "Success", "namespace": "evt", "fields": [{"name": "data", "type": "string"}]},
+                {"type": "record", "name": "Failure", "namespace": "evt", "fields": [{"name": "error", "type": "string"}]}
+            ]}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("evt::Success"),
+        "Expected namespace-qualified path 'evt::Success' but generated: {}",
+        code
+    );
+    assert!(
+        code.contains("evt::Failure"),
+        "Expected namespace-qualified path 'evt::Failure' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_union_with_enum() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Container",
+        "namespace": "app",
+        "fields": [
+            {"name": "status", "type": [
+                "null",
+                {"type": "enum", "name": "Status", "namespace": "types", "symbols": ["OK", "ERR"]}
+            ]}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("types::Status"),
+        "Expected namespace-qualified path 'types::Status' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_union_with_mixed_variant_namespaces() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Container",
+        "namespace": "app",
+        "fields": [
+            {"name": "payload", "type": [
+                {"type": "record", "name": "Success", "namespace": "evt", "fields": [{"name": "data", "type": "string"}]},
+                {"type": "record", "name": "Failure", "namespace": "other", "fields": [{"name": "error", "type": "string"}]}
+            ]}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("evt::Success"),
+        "Expected namespace-qualified path 'evt::Success' but generated: {}",
+        code
+    );
+    assert!(
+        code.contains("other::Failure"),
+        "Expected namespace-qualified path 'other::Failure' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_union_with_same_ns_variants_in_multi_ns_schema() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Container",
+        "namespace": "app",
+        "fields": [
+            {"name": "payload", "type": [
+                {"type": "record", "name": "Success", "namespace": "app", "fields": [{"name": "data", "type": "string"}]},
+                {"type": "record", "name": "Failure", "namespace": "app", "fields": [{"name": "error", "type": "string"}]}
+            ]},
+            {"name": "other", "type": {"type": "record", "name": "Other", "namespace": "evt", "fields": [{"name": "id", "type": "long"}]}}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("Success(Success)"),
+        "Expected same-namespace union variants to stay unqualified but generated: {}",
+        code
+    );
+    assert!(
+        code.contains("Failure(Failure)"),
+        "Expected same-namespace union variants to stay unqualified but generated: {}",
+        code
+    );
+    assert!(
+        code.contains("evt::Other"),
+        "Expected namespace-qualified path 'evt::Other' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_nullable_multi_variant_union() {
+    let schema = r#"{
+        "type": "record",
+        "name": "Container",
+        "namespace": "app",
+        "fields": [
+            {"name": "payload", "type": [
+                "null",
+                {"type": "record", "name": "Success", "namespace": "evt", "fields": [{"name": "data", "type": "string"}]},
+                {"type": "record", "name": "Failure", "namespace": "evt", "fields": [{"name": "error", "type": "string"}]}
+            ]}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("evt::Success"),
+        "Expected namespace-qualified path 'evt::Success' but generated: {}",
+        code
+    );
+    assert!(
+        code.contains("evt::Failure"),
+        "Expected namespace-qualified path 'evt::Failure' but generated: {}",
+        code
+    );
+}
+
+#[test]
+fn gen_cross_namespace_default_ns_record_references_namespaced_type() {
+    let schema = r#"{
+        "type": "record",
+        "name": "RootRecord",
+        "fields": [
+            {"name": "status", "type": {"type": "enum", "name": "Status", "namespace": "types", "symbols": ["OK", "ERR"]}}
+        ]
+    }"#;
+    let src = Source::SchemaStr(schema);
+    let mut buf = vec![];
+    Generator::builder()
+        .use_namespace_modules(true)
+        .build()
+        .unwrap()
+        .generate(&src, &mut buf)
+        .unwrap();
+    let code = String::from_utf8(buf).unwrap();
+    assert!(
+        code.contains("types::Status"),
+        "Expected namespace-qualified path 'types::Status' but generated: {}",
+        code
+    );
+}
+
+#[test]
 fn gen_invalid_schema_file_should_err() {
     let error = generate("no/schema/is/found*.avsc", Generator::new().unwrap()).unwrap_err();
 

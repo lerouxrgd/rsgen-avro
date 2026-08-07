@@ -1,0 +1,9 @@
+{
+  "type": "record",
+  "name": "OuterRecord",
+  "namespace": "com.outer",
+  "fields": [
+    {"name": "innerRef", "type": {"type": "record", "name": "InnerRecord", "namespace": "com.inner", "fields": [{"name": "value", "type": "string"}]}},
+    {"name": "arrayVal", "type": {"type": "array", "items": {"type": "enum", "name": "Status", "namespace": "com.inner", "symbols": ["ACTIVE", "INACTIVE"]}}}
+  ]
+}
