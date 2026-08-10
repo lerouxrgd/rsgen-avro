@@ -1,0 +1,9 @@
+{
+  "type": "record",
+  "name": "test",
+  "fields": [
+    {"name": "a", "type": "long", "default": 42},
+    {"name": "b", "type": ["null", "string"], "default": null},
+    {"name": "c", "type": "string"}
+  ]
+}
