@@ -26,7 +26,7 @@ pub const RECORD_TEMPLATE: &str = r##"
 /// {{ doc_line }}
 {%- endfor %}
 {%- endif %}
-#[derive(Debug, PartialEq{%- if is_eq_derivable %}, Eq{%- endif %}, Clone, serde::Deserialize, serde::Serialize{%- if derive_builders %}, derive_builder::Builder {%- endif %}{%- if derive_schemas %}, apache_avro::AvroSchema {%- endif %}  {%- if extra_derives %}, {{ extra_derives}} {%- endif %})]
+#[derive(Debug, PartialEq{%- if is_eq_derivable %}, Eq{%- endif %}, Clone, serde::Deserialize, serde::Serialize{%- if skip_serializing_none %}, serde(skip_serializing_none) {%- endif %}{%- if derive_builders %}, derive_builder::Builder {%- endif %}{%- if derive_schemas %}, apache_avro::AvroSchema {%- endif %}  {%- if extra_derives %}, {{ extra_derives}} {%- endif %})]
 {%- if derive_builders %}
 #[builder(setter(into))]
 {%- endif %}
@@ -567,6 +567,7 @@ pub struct Templater {
     pub impl_schemas: bool,
     pub extra_derives: Vec<String>,
     pub field_overrides: HashMap<Name, Vec<FieldOverride>>,
+    pub skip_serializing_none: bool,
 }
 
 impl Templater {
@@ -591,6 +592,7 @@ impl Templater {
             impl_schemas: false,
             extra_derives: vec![],
             field_overrides: HashMap::new(),
+            skip_serializing_none: false,
         })
     }
 
@@ -1060,6 +1062,9 @@ impl Templater {
             ctx.insert("is_eq_derivable", &gen_state.is_eq_derivable(schema));
             if self.nullable {
                 ctx.insert("nullable", &true);
+            }
+            if self.skip_serializing_none {
+                ctx.insert("skip_serializing_none", &true);
             }
 
             Ok(self.tera.render(RECORD_TERA, &ctx)?)
@@ -1616,7 +1621,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Vec<{nested_type}>")
@@ -1629,7 +1634,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
         | Schema::Enum(EnumSchema {
             name: Name { name, .. },
             ..
-        }) => format!("Vec<{}>", &sanitize(name.to_upper_camel_case())),
+        }) => format!("Vec<{}>", sanitize(name.to_upper_camel_case())),
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1693,7 +1698,7 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             map_of(nested_type)
@@ -1856,7 +1861,7 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Option<{nested_type}>")
@@ -1867,16 +1872,16 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             if find_recursion(&rec.name, &schema) {
                 format!(
                     "Option<Box<{}>>",
-                    &sanitize(rec.name.name.to_upper_camel_case())
+                    sanitize(rec.name.name.to_upper_camel_case())
                 )
             } else {
-                format!("Option<{}>", &sanitize(rec.name.name.to_upper_camel_case()))
+                format!("Option<{}>", sanitize(rec.name.name.to_upper_camel_case()))
             }
         }
         Schema::Enum(EnumSchema {
             name: Name { name, .. },
             ..
-        }) => format!("Option<{}>", &sanitize(name.to_upper_camel_case())),
+        }) => format!("Option<{}>", sanitize(name.to_upper_camel_case())),
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1899,10 +1904,8 @@ fn find_recursion(name: &Name, schema: &Schema) -> bool {
                 }
             }
         }
-        Schema::Ref { name: r_name } => {
-            if r_name == name {
-                return true;
-            }
+        Schema::Ref { name: r_name } if r_name == name => {
+            return true;
         }
         _ => {}
     }

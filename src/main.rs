@@ -48,6 +48,10 @@ struct Args {
     /// Extract Derives for generated record structs, comma separated, e.g. `std::fmt::Display,std::string::ToString`
     #[clap(long, value_name = "DERIVES", value_delimiter = ',')]
     pub extra_derives: Vec<String>,
+
+    /// Skip serializing None values when serializing generated record structs
+    #[clap(long)]
+    pub skip_serializing_none: bool,
 }
 
 fn run() -> Result<(), Box<dyn Error>> {
@@ -75,6 +79,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         .derive_builders(args.derive_builders)
         .implement_avro_schema(args.impl_schemas)
         .extra_derives(args.extra_derives)
+        .skip_serializing_none(args.skip_serializing_none)
         .build()?;
 
     g.generate(&source, &mut out)?;
