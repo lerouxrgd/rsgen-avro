@@ -1904,10 +1904,9 @@ fn find_recursion(name: &Name, schema: &Schema) -> bool {
                 }
             }
         }
-        Schema::Ref { name: r_name }
-            if r_name == name => {
-                return true;
-            }
+        Schema::Ref { name: r_name } if r_name == name => {
+            return true;
+        }
         _ => {}
     }
     false
