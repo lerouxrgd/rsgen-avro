@@ -26,7 +26,7 @@ pub const RECORD_TEMPLATE: &str = r##"
 /// {{ doc_line }}
 {%- endfor %}
 {%- endif %}
-#[derive(Debug, PartialEq{%- if is_eq_derivable %}, Eq{%- endif %}, Clone, serde::Deserialize, serde::Serialize{%- if derive_builders %}, derive_builder::Builder {%- endif %}{%- if derive_schemas %}, apache_avro::AvroSchema {%- endif %}  {%- if extra_derives %}, {{ extra_derives}} {%- endif %})]
+#[derive(Debug, PartialEq{%- if is_eq_derivable %}, Eq{%- endif %}, Clone, serde::Deserialize, serde::Serialize{%- if skip_serializing_none %}, serde(skip_serializing_none) {%- endif %}{%- if derive_builders %}, derive_builder::Builder {%- endif %}{%- if derive_schemas %}, apache_avro::AvroSchema {%- endif %}  {%- if extra_derives %}, {{ extra_derives}} {%- endif %})]
 {%- if derive_builders %}
 #[builder(setter(into))]
 {%- endif %}
@@ -567,6 +567,7 @@ pub struct Templater {
     pub impl_schemas: bool,
     pub extra_derives: Vec<String>,
     pub field_overrides: HashMap<Name, Vec<FieldOverride>>,
+    pub skip_serializing_none: bool,
 }
 
 impl Templater {
@@ -591,6 +592,7 @@ impl Templater {
             impl_schemas: false,
             extra_derives: vec![],
             field_overrides: HashMap::new(),
+            skip_serializing_none: false,
         })
     }
 
@@ -1060,6 +1062,9 @@ impl Templater {
             ctx.insert("is_eq_derivable", &gen_state.is_eq_derivable(schema));
             if self.nullable {
                 ctx.insert("nullable", &true);
+            }
+            if self.skip_serializing_none {
+                ctx.insert("skip_serializing_none", &true);
             }
 
             Ok(self.tera.render(RECORD_TERA, &ctx)?)

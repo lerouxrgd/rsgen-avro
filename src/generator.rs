@@ -312,6 +312,7 @@ pub struct GeneratorBuilder {
     impl_schemas: ImplementAvroSchema,
     extra_derives: Vec<String>,
     field_overrides: HashMap<Name, Vec<FieldOverride>>,
+    skip_serializing_none: bool,
 }
 
 impl Default for GeneratorBuilder {
@@ -325,6 +326,7 @@ impl Default for GeneratorBuilder {
             impl_schemas: ImplementAvroSchema::None,
             extra_derives: vec![],
             field_overrides: HashMap::new(),
+            skip_serializing_none: false,
         }
     }
 }
@@ -465,6 +467,14 @@ impl GeneratorBuilder {
         self
     }
 
+    /// Skip serializing `None` values in Option fields.
+    ///
+    /// Applies to record structs.
+    pub fn skip_serializing_none(mut self, skip: bool) -> GeneratorBuilder {
+        self.skip_serializing_none = skip;
+        self
+    }
+
     /// Override (part of) the code generated for a field.
     ///
     /// Applies to record structs.
@@ -501,6 +511,7 @@ impl GeneratorBuilder {
         templater.impl_schemas = self.impl_schemas == ImplementAvroSchema::CopyBuildSchema;
         templater.extra_derives = self.extra_derives;
         templater.field_overrides = self.field_overrides;
+        templater.skip_serializing_none = self.skip_serializing_none;
         Ok(Generator { templater })
     }
 }
