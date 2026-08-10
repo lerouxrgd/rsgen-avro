@@ -347,7 +347,10 @@ fn gen_invalid_schema_file_should_err() {
 fn gen_skip_serializing_none() {
     validate_generation(
         "skip_serializing_none",
-        Generator::builder().skip_serializing_none(true).build().unwrap(),
+        Generator::builder()
+            .skip_serializing_none(true)
+            .build()
+            .unwrap(),
     );
 }
 
@@ -355,6 +358,9 @@ fn gen_skip_serializing_none() {
 fn gen_skip_serializing_none_with_option_field() {
     validate_generation(
         "skip_serializing_none_option",
-        Generator::builder().skip_serializing_none(true).build().unwrap(),
+        Generator::builder()
+            .skip_serializing_none(true)
+            .build()
+            .unwrap(),
     );
 }
