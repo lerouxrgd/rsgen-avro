@@ -33,6 +33,7 @@ Options:
       --derive-builders          Derive builders for generated record structs
       --impl-schemas <METHOD>    Implement AvroSchema for generated record structs [default: none] [possible values: derive, copy-build-schema, none]
       --extra-derives <DERIVES>  Extract Derives for generated record structs, comma separated, e.g. `std::fmt::Display,std::string::ToString`
+      --skip-serializing-none  Skip serializing None values when serializing generated record structs
   -h, --help                     Print help (see more with '--help')
   -V, --version                  Print version
 ```
@@ -92,6 +93,7 @@ Note also that the `Generator` can be customized with a builder:
 ```rust
 let generator = rsgen_avro::Generator::builder()
     .precision(2)
+    .skip_serializing_none(true)
     .build()
     .unwrap();
 ```
