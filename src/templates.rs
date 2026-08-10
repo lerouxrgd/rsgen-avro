@@ -1621,7 +1621,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Vec<{nested_type}>")
@@ -1634,7 +1634,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
         | Schema::Enum(EnumSchema {
             name: Name { name, .. },
             ..
-        }) => format!("Vec<{}>", &sanitize(name.to_upper_camel_case())),
+        }) => format!("Vec<{}>", sanitize(name.to_upper_camel_case())),
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1698,7 +1698,7 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             map_of(nested_type)
@@ -1861,7 +1861,7 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Option<{nested_type}>")
@@ -1872,16 +1872,16 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             if find_recursion(&rec.name, &schema) {
                 format!(
                     "Option<Box<{}>>",
-                    &sanitize(rec.name.name.to_upper_camel_case())
+                    sanitize(rec.name.name.to_upper_camel_case())
                 )
             } else {
-                format!("Option<{}>", &sanitize(rec.name.name.to_upper_camel_case()))
+                format!("Option<{}>", sanitize(rec.name.name.to_upper_camel_case()))
             }
         }
         Schema::Enum(EnumSchema {
             name: Name { name, .. },
             ..
-        }) => format!("Option<{}>", &sanitize(name.to_upper_camel_case())),
+        }) => format!("Option<{}>", sanitize(name.to_upper_camel_case())),
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1904,11 +1904,10 @@ fn find_recursion(name: &Name, schema: &Schema) -> bool {
                 }
             }
         }
-        Schema::Ref { name: r_name } => {
-            if r_name == name {
+        Schema::Ref { name: r_name }
+            if r_name == name => {
                 return true;
             }
-        }
         _ => {}
     }
     false
