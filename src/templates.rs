@@ -52,7 +52,7 @@ pub struct {{ name }} {
     {%- if nullable and not type is starting_with("Option<") and serde_with is containing(f) %}
     #[serde(serialize_with = "{{ serde_with[f] }}::serialize")]
     {%- endif %}
-    {%- if not nullable and serde_with is containing(f) %}
+    {%- if (not nullable or type is starting_with("Option<")) and serde_with is containing(f) %}
     #[serde(with = "{{ serde_with[f] }}")]
     {%- endif %}
     {%- if defaults is containing(f) and not fields | length == defaults | length %}

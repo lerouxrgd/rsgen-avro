@@ -60,6 +60,20 @@ fn deser_nullable_chrono_logical_dates() {
 }
 
 #[test]
+fn deser_nullable_chrono_logical_dates_with_optional_timestamp() {
+    let serialized = r#"{"birthday":null,"meeting_time":1681601653000,"release_datetime_micro":1681601301000000}"#;
+
+    let val =
+        serde_json::from_str::<schemas::nullable_chrono_logical_dates::DateLogicalType>(serialized)
+            .unwrap();
+    assert_eq!(
+        val.meeting_time,
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(1681601653000),
+        "Optional timestamp should be deserialized from epoch millis"
+    );
+}
+
+#[test]
 fn deser_nullable_logical_dates() {
     let serialized =
         r#"{"birthday":null,"meeting_time":null,"release_datetime_micro":1681601301000000}"#;
