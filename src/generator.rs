@@ -430,7 +430,7 @@ impl GeneratorBuilder {
         self
     }
 
-    /// Use chrono::NaiveDateTime for date/timestamps logical types
+    /// Use chrono::NaiveDate for date and chrono::DateTime<Utc> for time/timestamp logical types
     pub fn use_chrono_dates(mut self, use_chrono_dates: bool) -> GeneratorBuilder {
         self.use_chrono_dates = use_chrono_dates;
         self

@@ -33,7 +33,7 @@ struct Args {
     #[clap(long)]
     pub union_deser: bool,
 
-    /// Use chrono::NaiveDateTime for date/timestamps logical types
+    /// Use chrono::NaiveDate for date and chrono::DateTime<Utc> for time/timestamp logical types
     #[clap(long)]
     pub chrono_dates: bool,
 
