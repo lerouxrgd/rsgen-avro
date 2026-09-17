@@ -4,7 +4,7 @@
   "fields": [ {
     "name": "birthday",
     "type": {"type": "int", "logicalType": "date"},
-    "default": 1681601653
+    "default": 19463
   }, {
     "name": "meeting_time",
     "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}],
@@ -13,6 +13,10 @@
     "name": "release_datetime_micro",
     "type": {"type": "long", "logicalType": "timestamp-micros"},
     "default": 1570903062000000
+  }, {
+    "name": "event_date",
+    "type": ["null", {"type": "int", "logicalType": "date"}],
+    "default": null
   } ],
   "doc": "Date type"
 }

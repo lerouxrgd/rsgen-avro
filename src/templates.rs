@@ -52,7 +52,7 @@ pub struct {{ name }} {
     {%- if nullable and not type is starting_with("Option<") and serde_with is containing(f) %}
     #[serde(serialize_with = "{{ serde_with[f] }}::serialize")]
     {%- endif %}
-    {%- if not nullable and serde_with is containing(f) %}
+    {%- if (not nullable or type is starting_with("Option<")) and serde_with is containing(f) %}
     #[serde(with = "{{ serde_with[f] }}")]
     {%- endif %}
     {%- if defaults is containing(f) and not fields | length == defaults | length %}
@@ -82,6 +82,60 @@ where
     Ok(opt.unwrap_or_else(|| default_{{ name | lower }}_{{ f | lower | trim_start_matches(pat="r#") }}() ))
 }
 {%- endif %}
+{%- endfor %}
+
+{%- for f in chrono_dates %}
+{%- set type = types[f] %}
+{# #}
+/// Serde adapter for the Avro `date` logical type (days since the Unix epoch)
+mod {{ serde_with[f] }} {
+    const UNIX_EPOCH_DAY_FROM_CE: i32 = 719_163;
+    {%- if type is starting_with("Option<") %}
+
+    pub fn serialize<S>(date: &Option<chrono::NaiveDate>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use chrono::Datelike;
+        match date {
+            Some(date) => serializer.serialize_some(&(date.num_days_from_ce() - UNIX_EPOCH_DAY_FROM_CE)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<chrono::NaiveDate>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match <Option<i32> as serde::Deserialize>::deserialize(deserializer)? {
+            Some(days) => days.checked_add(UNIX_EPOCH_DAY_FROM_CE)
+                .and_then(chrono::NaiveDate::from_num_days_from_ce_opt)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom(format!("date out of range: {days} days since the Unix epoch"))),
+            None => Ok(None),
+        }
+    }
+    {%- else %}
+
+    pub fn serialize<S>(date: &chrono::NaiveDate, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use chrono::Datelike;
+        serializer.serialize_i32(date.num_days_from_ce() - UNIX_EPOCH_DAY_FROM_CE)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<chrono::NaiveDate, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let days = <i32 as serde::Deserialize>::deserialize(deserializer)?;
+        days.checked_add(UNIX_EPOCH_DAY_FROM_CE)
+            .and_then(chrono::NaiveDate::from_num_days_from_ce_opt)
+            .ok_or_else(|| serde::de::Error::custom(format!("date out of range: {days} days since the Unix epoch")))
+    }
+    {%- endif %}
+}
 {%- endfor %}
 
 {%- for f in fields %}
@@ -322,6 +376,16 @@ fn sanitize(mut s: String) -> String {
     } else {
         s
     }
+}
+
+/// Name of the generated serde module converting a chrono date field from/to Avro epoch days.
+/// Follows the same naming scheme as the generated `default_` functions.
+fn chrono_date_serde_module(record_name: &str, field_name: &str) -> String {
+    format!(
+        "serde_{}_{}",
+        record_name.to_upper_camel_case().to_lowercase(),
+        field_name.to_lowercase().trim_start_matches("r#")
+    )
 }
 
 macro_rules! err (
@@ -687,6 +751,7 @@ impl Templater {
             let mut d = HashMap::new(); // field name -> default value
             let mut w = HashMap::new(); // field name -> serde with
             let mut c = HashMap::new(); // field name -> comment/doc
+            let mut chrono_dates = Vec::new(); // field names needing a chrono date serde module
 
             let mut fields_by_pos = fields.iter().clone().collect::<Vec<_>>();
             fields_by_pos.sort_by_key(|f| f.position);
@@ -749,11 +814,12 @@ impl Templater {
 
                     Schema::Date if self.use_chrono_dates => {
                         f.push(name_std.clone());
-                        t.insert(
+                        t.insert(name_std.clone(), "chrono::NaiveDate".to_string());
+                        w.insert(
                             name_std.clone(),
-                            "chrono::DateTime<chrono::Utc>".to_string(),
+                            chrono_date_serde_module(&full_name.name, &name_std),
                         );
-                        w.insert(name_std.clone(), "chrono::serde::ts_seconds".to_string());
+                        chrono_dates.push(name_std.clone());
                         if let Some(default) = default {
                             let default = self.parse_default(schema, gen_state, default)?;
                             d.insert(name_std.clone(), default);
@@ -1010,6 +1076,16 @@ impl Templater {
                             );
                         } else if union.is_nullable()
                             && union.variants().len() == 2
+                            && matches!(union.variants()[1], Schema::Date)
+                            && self.use_chrono_dates
+                        {
+                            w.insert(
+                                name_std.clone(),
+                                chrono_date_serde_module(&full_name.name, &name_std),
+                            );
+                            chrono_dates.push(name_std.clone());
+                        } else if union.is_nullable()
+                            && union.variants().len() == 2
                             && matches!(
                                 union.variants()[1],
                                 Schema::TimestampMillis | Schema::LocalTimestampMillis
@@ -1057,6 +1133,7 @@ impl Templater {
             ctx.insert("defaults", &d);
             ctx.insert("docs", &c);
             ctx.insert("serde_with", &w);
+            ctx.insert("chrono_dates", &chrono_dates);
             ctx.insert("is_eq_derivable", &gen_state.is_eq_derivable(schema));
             if self.nullable {
                 ctx.insert("nullable", &true);
@@ -1252,8 +1329,8 @@ impl Templater {
 
             Schema::Date if self.use_chrono_dates => match default {
                 Value::Number(n) if n.is_i64() => format!(
-                    "chrono::DateTime::<chrono::Utc>::from_timestamp({}, 0).unwrap()",
-                    n.as_i64().unwrap()
+                    "chrono::NaiveDate::from_num_days_from_ce_opt(719_163 + {}).unwrap()",
+                    n.as_i64().unwrap() as i32
                 ),
                 _ => err!("Invalid default: {:?}", default)?,
             },
@@ -1616,7 +1693,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Vec<{nested_type}>")
@@ -1629,7 +1706,7 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
         | Schema::Enum(EnumSchema {
             name: Name { name, .. },
             ..
-        }) => format!("Vec<{}>", &sanitize(name.to_upper_camel_case())),
+        }) => format!("Vec<{}>", sanitize(name.to_upper_camel_case())),
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1693,7 +1770,7 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             map_of(nested_type)
@@ -1817,8 +1894,8 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
         Schema::Bytes => "Option<Vec<u8>>".into(),
         Schema::String => "Option<String>".into(),
 
-        Schema::Date
-        | Schema::TimeMillis
+        Schema::Date if gen_state.use_chrono_dates => "Option<chrono::NaiveDate>".into(),
+        Schema::TimeMillis
         | Schema::TimeMicros
         | Schema::TimestampMillis
         | Schema::TimestampMicros
@@ -1856,7 +1933,7 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             let nested_type = gen_state.get_type(inner).ok_or_else(|| {
                 Error::Template(format!(
                     "Didn't find schema {:?} in state {:?}",
-                    inner, &gen_state
+                    inner, gen_state
                 ))
             })?;
             format!("Option<{nested_type}>")
@@ -1867,16 +1944,16 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             if find_recursion(&rec.name, &schema) {
                 format!(
                     "Option<Box<{}>>",
-                    &sanitize(rec.name.name.to_upper_camel_case())
+                    sanitize(rec.name.name.to_upper_camel_case())
                 )
             } else {
-                format!("Option<{}>", &sanitize(rec.name.name.to_upper_camel_case()))
+                format!("Option<{}>", sanitize(rec.name.name.to_upper_camel_case()))
             }
         }
         Schema::Enum(EnumSchema {
             name: Name { name, .. },
             ..
-        }) => format!("Option<{}>", &sanitize(name.to_upper_camel_case())),
+        }) => format!("Option<{}>", sanitize(name.to_upper_camel_case())),
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1899,10 +1976,8 @@ fn find_recursion(name: &Name, schema: &Schema) -> bool {
                 }
             }
         }
-        Schema::Ref { name: r_name } => {
-            if r_name == name {
-                return true;
-            }
+        Schema::Ref { name: r_name } if r_name == name => {
+            return true;
         }
         _ => {}
     }

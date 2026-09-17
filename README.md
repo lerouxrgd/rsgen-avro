@@ -29,7 +29,7 @@ Options:
       --nullable                 Replace null fields with their default value when deserializing
       --precision <P>            Precision for f32/f64 default values that aren't round numbers [default: 3]
       --union-deser              Custom deserialization for apache-avro multi-valued union types
-      --chrono-dates             Use chrono::NaiveDateTime for date/timestamps logical types
+      --chrono-dates             Use chrono::NaiveDate for date and chrono::DateTime<Utc> for time/timestamp logical types
       --derive-builders          Derive builders for generated record structs
       --impl-schemas <METHOD>    Implement AvroSchema for generated record structs [default: none] [possible values: derive, copy-build-schema, none]
       --extra-derives <DERIVES>  Extract Derives for generated record structs, comma separated, e.g. `std::fmt::Display,std::string::ToString`

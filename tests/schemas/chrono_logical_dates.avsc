@@ -12,6 +12,10 @@
     "name": "release_datetime_micro",
     "type": {"type": "long", "logicalType": "timestamp-micros"},
     "default": 1570903062000000
+  }, {
+    "name": "event_date",
+    "type": ["null", {"type": "int", "logicalType": "date"}],
+    "default": null
   } ],
   "doc": "Date type"
 }
