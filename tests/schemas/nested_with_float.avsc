@@ -18,8 +18,10 @@
                 "name": "FooFoo",
                 "fields": [ {
                   "name": "test_map",
-                  "type": "map",
-                  "values": "float"
+                  "type": {
+                    "type": "map",
+                    "values": "float"
+                  }
                 } ]
               }
             }, {
@@ -29,8 +31,10 @@
                 "name": "FooBar",
                 "fields": [ {
                   "name": "test_vec",
-                  "type": "array",
-                  "items": "float"
+                  "type": {
+                    "type": "array",
+                    "items": "float"
+                  }
                 }, {
                   "name": "float_union",
                   "type": ["float", "int"]

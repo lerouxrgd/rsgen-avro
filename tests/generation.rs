@@ -1,7 +1,8 @@
 #[rustfmt::skip]
 mod schemas;
 
-use apache_avro::schema::Name;
+use apache_avro::AvroSchema;
+use apache_avro::schema::{Name, Schema};
 use pretty_assertions::assert_eq;
 use rsgen_avro::{Error, FieldOverride, Generator, ImplementAvroSchema, Result, Source};
 
@@ -66,15 +67,23 @@ fn gen_simple_with_schema_impl() {
 }
 
 #[test]
+fn copied_build_schema_keeps_defaults_docs_and_logical_types() {
+    let source = std::fs::read_to_string("tests/schemas/simple_with_schemas_impl.avsc").unwrap();
+    let expected = serde_json::to_value(Schema::parse_str(&source).unwrap()).unwrap();
+
+    let embedded =
+        serde_json::to_value(schemas::simple_with_schemas_impl::Test::get_schema()).unwrap();
+
+    assert_eq!(expected, embedded);
+}
+
+#[test]
 fn gen_simple_with_field_override() {
     validate_generation(
         "simple_with_override",
         Generator::builder()
             .override_field(FieldOverride {
-                schema: Name {
-                    name: "test_override".to_string(),
-                    namespace: None,
-                },
+                schema: Name::new("test_override").unwrap(),
                 field: "ip_addr".to_string(),
                 docstring: Some("The IP-address associated with this Avro".to_string()),
                 type_name: Some("std::net::IpAddr".to_string()),
@@ -93,10 +102,7 @@ fn gen_simple_with_field_override_no_eq() {
         "simple_with_override_no_eq",
         Generator::builder()
             .override_field(FieldOverride {
-                schema: Name {
-                    name: "test_override_no_eq".to_string(),
-                    namespace: None,
-                },
+                schema: Name::new("test_override_no_eq").unwrap(),
                 field: "a".to_string(),
                 docstring: None,
                 type_name: Some("f64".to_string()),
