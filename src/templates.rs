@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use apache_avro::Schema;
 use apache_avro::schema::{
-    ArraySchema, DecimalSchema, EnumSchema, FixedSchema, MapSchema, Name, RecordField,
-    RecordSchema, UnionSchema,
+    ArraySchema, DecimalSchema, EnumSchema, FixedSchema, InnerDecimalSchema, MapSchema, Name,
+    RecordField, RecordSchema, UnionSchema,
 };
 use heck::{ToSnakeCase, ToUpperCamelCase};
 use lazy_static::lazy_static;
@@ -104,7 +104,7 @@ impl Default for {{ name }} {
 }
 {%- endif %}
 {%- if impl_schemas %}
-impl ::apache_avro::schema::AvroSchema for {{ name }} {
+impl ::apache_avro::AvroSchema for {{ name }} {
     fn get_schema() -> ::apache_avro::schema::Schema {
         static SCHEMA: ::std::sync::LazyLock::<apache_avro::Schema> = ::std::sync::LazyLock::new(|| {
             ::apache_avro::schema::Schema::parse_str(r#"{{ schema }}"#).expect("parsing of canonical form cannot fail")
@@ -115,7 +115,7 @@ impl ::apache_avro::schema::AvroSchema for {{ name }} {
 #[cfg(test)]
 #[test]
 fn test_{{ name | lower }}_avro_schema_impl() {
-    <{{ name }} as ::apache_avro::schema::AvroSchema>::get_schema();
+    <{{ name }} as ::apache_avro::AvroSchema>::get_schema();
 }
 {%- endif %}
 "##;
@@ -596,14 +596,9 @@ impl Templater {
 
     /// Generates a Rust type based on a `Schema::Fixed` schema.
     pub fn str_fixed(&self, schema: &Schema) -> Result<String> {
-        if let Schema::Fixed(FixedSchema {
-            name: Name { name, .. },
-            size,
-            ..
-        }) = schema
-        {
+        if let Schema::Fixed(FixedSchema { name, size, .. }) = schema {
             let mut ctx = Context::new();
-            ctx.insert("name", &sanitize(name.to_upper_camel_case()));
+            ctx.insert("name", &sanitize(name.name().to_upper_camel_case()));
             ctx.insert("size", size);
             Ok(self.tera.render(FIXED_TERA, &ctx)?)
         } else {
@@ -614,17 +609,14 @@ impl Templater {
     /// Generates a Rust enum based on a `Schema::Enum` schema
     pub fn str_enum(&self, schema: &Schema) -> Result<String> {
         if let Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            symbols,
-            doc,
-            ..
+            name, symbols, doc, ..
         }) = schema
         {
             if symbols.is_empty() {
                 err!("No symbol for enum: {:?}", name)?
             }
             let mut ctx = Context::new();
-            ctx.insert("name", &sanitize(name.to_upper_camel_case()));
+            ctx.insert("name", &sanitize(name.name().to_upper_camel_case()));
             let doc = if let Some(d) = doc { d } else { "" };
             ctx.insert("doc", doc);
             let o: HashMap<_, _> = symbols
@@ -652,7 +644,7 @@ impl Templater {
         }) = schema
         {
             let full_name = name;
-            let name = &full_name.name;
+            let name = full_name.name();
             let mut ctx = Context::new();
             ctx.insert("name", &name.to_upper_camel_case());
             let doc = if let Some(d) = doc { d } else { "" };
@@ -688,16 +680,13 @@ impl Templater {
             let mut w = HashMap::new(); // field name -> serde with
             let mut c = HashMap::new(); // field name -> comment/doc
 
-            let mut fields_by_pos = fields.iter().clone().collect::<Vec<_>>();
-            fields_by_pos.sort_by_key(|f| f.position);
-
             for RecordField {
                 schema,
                 name,
                 default,
                 doc,
                 ..
-            } in fields_by_pos.iter()
+            } in fields
             {
                 let name_std = sanitize(name.to_snake_case());
                 o.insert(name_std.clone(), name);
@@ -860,10 +849,7 @@ impl Templater {
                     Schema::Bytes => {
                         f.push(name_std.clone());
                         t.insert(name_std.clone(), "Vec<u8>".to_string());
-                        w.insert(
-                            name_std.clone(),
-                            "apache_avro::serde_avro_bytes".to_string(),
-                        );
+                        w.insert(name_std.clone(), "apache_avro::serde::bytes".to_string());
                         if let Some(default) = default {
                             let default = self.parse_default(schema, gen_state, default)?;
                             d.insert(name_std.clone(), default);
@@ -879,7 +865,7 @@ impl Templater {
                         }
                     }
 
-                    Schema::Uuid => {
+                    Schema::Uuid(_) => {
                         f.push(name_std.clone());
                         t.insert(name_std.clone(), "apache_avro::Uuid".to_string());
                         if let Some(default) = default {
@@ -888,7 +874,7 @@ impl Templater {
                         }
                     }
 
-                    Schema::Duration => {
+                    Schema::Duration(_) => {
                         f.push(name_std.clone());
                         t.insert(name_std.clone(), "apache_avro::Duration".to_string());
                         if let Some(default) = default {
@@ -915,16 +901,10 @@ impl Templater {
                         }
                     }
 
-                    Schema::Fixed(FixedSchema {
-                        name: Name { name: f_name, .. },
-                        ..
-                    }) => {
-                        let f_name = sanitize(f_name.to_upper_camel_case());
+                    Schema::Fixed(FixedSchema { name: f_name, .. }) => {
+                        let f_name = sanitize(f_name.name().to_upper_camel_case());
                         f.push(name_std.clone());
-                        w.insert(
-                            name_std.clone(),
-                            "apache_avro::serde_avro_fixed".to_string(),
-                        );
+                        w.insert(name_std.clone(), "apache_avro::serde::fixed".to_string());
                         t.insert(name_std.clone(), f_name.clone());
                         if let Some(default) = default {
                             let default = self.parse_default(schema, gen_state, default)?;
@@ -958,11 +938,8 @@ impl Templater {
                         }
                     },
 
-                    Schema::Record(RecordSchema {
-                        name: Name { name: r_name, .. },
-                        ..
-                    }) => {
-                        let r_name = sanitize(r_name.to_upper_camel_case());
+                    Schema::Record(RecordSchema { name: r_name, .. }) => {
+                        let r_name = sanitize(r_name.name().to_upper_camel_case());
                         f.push(name_std.clone());
                         t.insert(name_std.clone(), r_name.clone());
                         if let Some(default) = default {
@@ -971,11 +948,8 @@ impl Templater {
                         }
                     }
 
-                    Schema::Enum(EnumSchema {
-                        name: Name { name: e_name, .. },
-                        ..
-                    }) => {
-                        let e_name = sanitize(e_name.to_upper_camel_case());
+                    Schema::Enum(EnumSchema { name: e_name, .. }) => {
+                        let e_name = sanitize(e_name.name().to_upper_camel_case());
                         f.push(name_std.clone());
                         t.insert(name_std.clone(), e_name);
                         if let Some(default) = default {
@@ -998,7 +972,7 @@ impl Templater {
                         {
                             w.insert(
                                 name_std.clone(),
-                                "apache_avro::serde_avro_bytes_opt".to_string(),
+                                "apache_avro::serde::bytes_opt".to_string(),
                             );
                         } else if union.is_nullable()
                             && union.variants().len() == 2
@@ -1006,7 +980,7 @@ impl Templater {
                         {
                             w.insert(
                                 name_std.clone(),
-                                "apache_avro::serde_avro_fixed_opt".to_string(),
+                                "apache_avro::serde::fixed_opt".to_string(),
                             );
                         } else if union.is_nullable()
                             && union.variants().len() == 2
@@ -1104,7 +1078,7 @@ impl Templater {
                     Schema::Float => "Float(f32)".into(),
                     Schema::Double => "Double(f64)".into(),
                     Schema::Bytes => {
-                        r#"Bytes(#[serde(with = "apache_avro::serde_avro_bytes")] Vec<u8>)"#.into()
+                        r#"Bytes(#[serde(with = "apache_avro::serde::bytes")] Vec<u8>)"#.into()
                     }
                     Schema::String => "String(String)".into(),
                     Schema::Array(ArraySchema { items: inner, .. }) => {
@@ -1122,27 +1096,18 @@ impl Templater {
                     Schema::Union(union) => {
                         format!("{u}({u})", u = union_type(union, gen_state, false)?)
                     }
-                    Schema::Record(RecordSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => {
-                        format!("{rec}({rec})", rec = name.to_upper_camel_case())
+                    Schema::Record(RecordSchema { name, .. }) => {
+                        format!("{rec}({rec})", rec = name.name().to_upper_camel_case())
                     }
-                    Schema::Enum(EnumSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => {
-                        format!("{e}({e})", e = sanitize(name.to_upper_camel_case()))
+                    Schema::Enum(EnumSchema { name, .. }) => {
+                        format!("{e}({e})", e = sanitize(name.name().to_upper_camel_case()))
                     }
-                    Schema::Fixed(FixedSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => {
-                        format!("{f}({f})", f = sanitize(name.to_upper_camel_case()))
+                    Schema::Fixed(FixedSchema { name, .. }) => {
+                        format!("{f}({f})", f = sanitize(name.name().to_upper_camel_case()))
                     }
                     Schema::Decimal { .. } => "Decimal(apache_avro::Decimal)".into(),
                     Schema::BigDecimal => "BigDecimal(apache_avro::BigDecimal)".into(),
-                    Schema::Uuid => "Uuid(apache_avro::Uuid)".into(),
+                    Schema::Uuid(_) => "Uuid(apache_avro::Uuid)".into(),
                     Schema::Date
                     | Schema::TimeMillis
                     | Schema::TimeMicros
@@ -1165,7 +1130,7 @@ impl Templater {
                     Schema::LocalTimestampMillis => "LocalTimestampMillis(i64)".into(),
                     Schema::LocalTimestampMicros => "LocalTimestampMicros(i64)".into(),
                     Schema::LocalTimestampNanos => "LocalTimestampNanos(i64)".into(),
-                    Schema::Duration => "Duration(apache_avro::Duration)".into(),
+                    Schema::Duration(_) => "Duration(apache_avro::Duration)".into(),
                     Schema::Null => err!(
                         "Invalid Schema::Null not in first position on an UnionSchema variants"
                     )?,
@@ -1173,12 +1138,9 @@ impl Templater {
                 symbols.push(symbol_str);
 
                 match sc {
-                    Schema::Record(RecordSchema {
-                        name: Name { name, .. },
-                        ..
-                    }) => visitors.push(GenUnionVisitor {
-                        variant: name.to_upper_camel_case(),
-                        rust_type: name.to_upper_camel_case(),
+                    Schema::Record(RecordSchema { name, .. }) => visitors.push(GenUnionVisitor {
+                        variant: name.name().to_upper_camel_case(),
+                        rust_type: name.name().to_upper_camel_case(),
                         serde_visitor: None,
                     }),
                     Schema::Boolean => visitors.push(GenUnionVisitor {
@@ -1346,7 +1308,7 @@ impl Templater {
                 _ => err!("Invalid default: {:?}", default)?,
             },
 
-            Schema::Uuid => match default {
+            Schema::Uuid(_) => match default {
                 Value::String(s) => {
                     format!(
                         r#"apache_avro::Uuid::parse_str("{}").unwrap()"#,
@@ -1357,7 +1319,7 @@ impl Templater {
                 _ => err!("Invalid default: {:?}", default)?,
             },
 
-            Schema::Duration => match default {
+            Schema::Duration(_) => match default {
                 Value::String(s) => {
                     let bytes = s.clone().into_bytes();
                     if bytes.len() != 12 {
@@ -1368,15 +1330,15 @@ impl Templater {
                 _ => err!("Invalid default: {:?}", default)?,
             },
 
-            Schema::Decimal(DecimalSchema { inner, .. }) => match inner.as_ref() {
-                Schema::Bytes => match default {
+            Schema::Decimal(DecimalSchema { inner, .. }) => match inner {
+                InnerDecimalSchema::Bytes => match default {
                     Value::String(s) => {
                         let bytes = s.clone().into_bytes();
                         format!("vec!{bytes:?}")
                     }
                     _ => err!("Invalid default: {:?}", default)?,
                 },
-                Schema::Fixed(FixedSchema { size, .. }) => match default {
+                InnerDecimalSchema::Fixed(FixedSchema { size, .. }) => match default {
                     Value::String(s) => {
                         let bytes = s.clone().into_bytes();
                         if bytes.len() != *size {
@@ -1386,7 +1348,6 @@ impl Templater {
                     }
                     _ => err!("Invalid default: {:?}", default)?,
                 },
-                _ => err!("Invalid Decimal inner Schema: {:?}", inner)?,
             },
 
             Schema::BigDecimal => match default {
@@ -1420,11 +1381,11 @@ impl Templater {
             Schema::Record { .. } => self.record_default(schema, gen_state, default)?,
 
             Schema::Enum(EnumSchema {
-                name: Name { name: e_name, .. },
+                name: e_name,
                 symbols,
                 ..
             }) => {
-                let e_name = sanitize(e_name.to_upper_camel_case());
+                let e_name = sanitize(e_name.name().to_upper_camel_case());
                 let valids: HashSet<_> = symbols
                     .iter()
                     .map(|s| sanitize(s.to_upper_camel_case()))
@@ -1505,11 +1466,7 @@ impl Templater {
         default: &Value,
     ) -> Result<String> {
         match inner {
-            Schema::Record(RecordSchema {
-                name: Name { name, .. },
-                fields,
-                ..
-            }) => {
+            Schema::Record(RecordSchema { name, fields, .. }) => {
                 let default_str = if let Value::Object(o) = default {
                     if !o.is_empty() {
                         let vals = fields
@@ -1519,16 +1476,20 @@ impl Templater {
                                 let d = if let Some(v) = o.get(&rf.name) {
                                     self.parse_default(&rf.schema, gen_state, v)?
                                 } else {
-                                    format!("default_{}_{}()", name.to_lowercase(), f)
+                                    format!("default_{}_{}()", name.name().to_lowercase(), f)
                                 };
                                 Ok(format!("{f}: {d},"))
                             })
                             .collect::<Result<Vec<String>>>()?
                             .as_slice()
                             .join(" ");
-                        format!("{} {{ {} }}", sanitize(name.to_upper_camel_case()), vals)
+                        format!(
+                            "{} {{ {} }}",
+                            sanitize(name.name().to_upper_camel_case()),
+                            vals
+                        )
                     } else {
-                        format!("{}::default()", sanitize(name.to_upper_camel_case()))
+                        format!("{}::default()", sanitize(name.name().to_upper_camel_case()))
                     }
                 } else {
                     err!("Invalid default: {:?}, expected: Object", default)?
@@ -1599,16 +1560,13 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
         | Schema::LocalTimestampMicros
         | Schema::LocalTimestampNanos => "Vec<i64>".into(),
 
-        Schema::Uuid => "Vec<apache_avro::Uuid>".into(),
+        Schema::Uuid(_) => "Vec<apache_avro::Uuid>".into(),
         Schema::Decimal { .. } => "Vec<apache_avro::Decimal>".into(),
         Schema::BigDecimal => "Vec<apache_avro::BigDecimal>".into(),
-        Schema::Duration => "Vec<apache_avro::Duration>".into(),
+        Schema::Duration(_) => "Vec<apache_avro::Duration>".into(),
 
-        Schema::Fixed(FixedSchema {
-            name: Name { name: f_name, .. },
-            ..
-        }) => {
-            let f_name = sanitize(f_name.to_upper_camel_case());
+        Schema::Fixed(FixedSchema { name: f_name, .. }) => {
+            let f_name = sanitize(f_name.name().to_upper_camel_case());
             format!("Vec<{f_name}>")
         }
 
@@ -1622,14 +1580,9 @@ pub(crate) fn array_type(inner: &Schema, gen_state: &GenState) -> Result<String>
             format!("Vec<{nested_type}>")
         }
 
-        Schema::Record(RecordSchema {
-            name: Name { name, .. },
-            ..
-        })
-        | Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => format!("Vec<{}>", &sanitize(name.to_upper_camel_case())),
+        Schema::Record(RecordSchema { name, .. }) | Schema::Enum(EnumSchema { name, .. }) => {
+            format!("Vec<{}>", &sanitize(name.name().to_upper_camel_case()))
+        }
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1676,16 +1629,13 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
         | Schema::LocalTimestampMicros
         | Schema::LocalTimestampNanos => map_of("i64"),
 
-        Schema::Uuid => map_of("apache_avro::Uuid"),
+        Schema::Uuid(_) => map_of("apache_avro::Uuid"),
         Schema::Decimal { .. } => map_of("apache_avro::Decimal"),
         Schema::BigDecimal => map_of("apache_avro::BigDecimal"),
-        Schema::Duration => map_of("apache_avro::Duration"),
+        Schema::Duration(_) => map_of("apache_avro::Duration"),
 
-        Schema::Fixed(FixedSchema {
-            name: Name { name: f_name, .. },
-            ..
-        }) => {
-            let f_name = sanitize(f_name.to_upper_camel_case());
+        Schema::Fixed(FixedSchema { name: f_name, .. }) => {
+            let f_name = sanitize(f_name.name().to_upper_camel_case());
             map_of(&f_name)
         }
 
@@ -1699,14 +1649,9 @@ pub(crate) fn map_type(inner: &Schema, gen_state: &GenState) -> Result<String> {
             map_of(nested_type)
         }
 
-        Schema::Record(RecordSchema {
-            name: Name { name, .. },
-            ..
-        })
-        | Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => map_of(&sanitize(name.to_upper_camel_case())),
+        Schema::Record(RecordSchema { name, .. }) | Schema::Enum(EnumSchema { name, .. }) => {
+            map_of(&sanitize(name.name().to_upper_camel_case()))
+        }
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };
@@ -1733,22 +1678,13 @@ fn union_enum_variant(schema: &Schema, gen_state: &GenState) -> Result<String> {
             format!("Map{}", union_enum_variant(inner.as_ref(), gen_state)?)
         }
         Schema::Union(union) => union_type(union, gen_state, false)?,
-        Schema::Record(RecordSchema {
-            name: Name { name, .. },
-            ..
-        }) => name.to_upper_camel_case(),
-        Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => sanitize(name.to_upper_camel_case()),
-        Schema::Fixed(FixedSchema {
-            name: Name { name, .. },
-            ..
-        }) => sanitize(name.to_upper_camel_case()),
+        Schema::Record(RecordSchema { name, .. }) => name.name().to_upper_camel_case(),
+        Schema::Enum(EnumSchema { name, .. }) => sanitize(name.name().to_upper_camel_case()),
+        Schema::Fixed(FixedSchema { name, .. }) => sanitize(name.name().to_upper_camel_case()),
 
         Schema::Decimal { .. } => "Decimal".into(),
         Schema::BigDecimal => "BigDecimal".into(),
-        Schema::Uuid => "Uuid".into(),
+        Schema::Uuid(_) => "Uuid".into(),
         Schema::Date => "Date".into(),
         Schema::TimeMillis => "TimeMillis".into(),
         Schema::TimeMicros => "TimeMicros".into(),
@@ -1758,7 +1694,7 @@ fn union_enum_variant(schema: &Schema, gen_state: &GenState) -> Result<String> {
         Schema::LocalTimestampMillis => "LocalTimestampMillis".into(),
         Schema::LocalTimestampMicros => "LocalTimestampMicros".into(),
         Schema::LocalTimestampNanos => "LocalTimestampNanos".into(),
-        Schema::Duration => "Duration".into(),
+        Schema::Duration(_) => "Duration".into(),
         Schema::Null => {
             err!("Invalid Schema::Null not in first position on an UnionSchema variants")?
         }
@@ -1839,16 +1775,13 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
         | Schema::LocalTimestampMicros
         | Schema::LocalTimestampNanos => "Option<i64>".into(),
 
-        Schema::Uuid => "Option<apache_avro::Uuid>".into(),
+        Schema::Uuid(_) => "Option<apache_avro::Uuid>".into(),
         Schema::Decimal { .. } => "Option<apache_avro::Decimal>".into(),
         Schema::BigDecimal => "Option<apache_avro::BigDecimal>".into(),
-        Schema::Duration => "Option<apache_avro::Duration>".into(),
+        Schema::Duration(_) => "Option<apache_avro::Duration>".into(),
 
-        Schema::Fixed(FixedSchema {
-            name: Name { name: f_name, .. },
-            ..
-        }) => {
-            let f_name = sanitize(f_name.to_upper_camel_case());
+        Schema::Fixed(FixedSchema { name: f_name, .. }) => {
+            let f_name = sanitize(f_name.name().to_upper_camel_case());
             format!("Option<{f_name}>")
         }
 
@@ -1867,16 +1800,18 @@ pub(crate) fn option_type(inner: &Schema, gen_state: &GenState) -> Result<String
             if find_recursion(&rec.name, &schema) {
                 format!(
                     "Option<Box<{}>>",
-                    &sanitize(rec.name.name.to_upper_camel_case())
+                    &sanitize(rec.name.name().to_upper_camel_case())
                 )
             } else {
-                format!("Option<{}>", &sanitize(rec.name.name.to_upper_camel_case()))
+                format!(
+                    "Option<{}>",
+                    &sanitize(rec.name.name().to_upper_camel_case())
+                )
             }
         }
-        Schema::Enum(EnumSchema {
-            name: Name { name, .. },
-            ..
-        }) => format!("Option<{}>", &sanitize(name.to_upper_camel_case())),
+        Schema::Enum(EnumSchema { name, .. }) => {
+            format!("Option<{}>", &sanitize(name.name().to_upper_camel_case()))
+        }
 
         Schema::Null => err!("Invalid use of Schema::Null")?,
     };

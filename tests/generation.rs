@@ -71,10 +71,7 @@ fn gen_simple_with_field_override() {
         "simple_with_override",
         Generator::builder()
             .override_field(FieldOverride {
-                schema: Name {
-                    name: "test_override".to_string(),
-                    namespace: None,
-                },
+                schema: Name::new("test_override").unwrap(),
                 field: "ip_addr".to_string(),
                 docstring: Some("The IP-address associated with this Avro".to_string()),
                 type_name: Some("std::net::IpAddr".to_string()),
@@ -93,10 +90,7 @@ fn gen_simple_with_field_override_no_eq() {
         "simple_with_override_no_eq",
         Generator::builder()
             .override_field(FieldOverride {
-                schema: Name {
-                    name: "test_override_no_eq".to_string(),
-                    namespace: None,
-                },
+                schema: Name::new("test_override_no_eq").unwrap(),
                 field: "a".to_string(),
                 docstring: None,
                 type_name: Some("f64".to_string()),

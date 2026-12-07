@@ -150,7 +150,7 @@ pub struct Interop {
     #[serde(rename = "doubleField")]
     pub double_field: f64,
     #[serde(rename = "bytesField")]
-    #[serde(with = "apache_avro::serde_avro_bytes")]
+    #[serde(with = "apache_avro::serde::bytes")]
     pub bytes_field: Vec<u8>,
     #[serde(rename = "arrayField")]
     pub array_field: Vec<f64>,
@@ -161,7 +161,7 @@ pub struct Interop {
     #[serde(rename = "enumField")]
     pub enum_field: Kind,
     #[serde(rename = "fixedField")]
-    #[serde(with = "apache_avro::serde_avro_fixed")]
+    #[serde(with = "apache_avro::serde::fixed")]
     pub fixed_field: Md5,
     #[serde(rename = "recordField")]
     pub record_field: Node,
