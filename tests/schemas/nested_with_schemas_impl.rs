@@ -12,7 +12,7 @@ pub struct B {
     pub direction: C,
     pub depth: f64,
 }
-impl ::apache_avro::schema::AvroSchema for B {
+impl ::apache_avro::AvroSchema for B {
     fn get_schema() -> ::apache_avro::schema::Schema {
         static SCHEMA: ::std::sync::LazyLock::<apache_avro::Schema> = ::std::sync::LazyLock::new(|| {
             ::apache_avro::schema::Schema::parse_str(r#"{"name":"B","type":"record","fields":[{"name":"pass","type":"long"},{"name":"direction","type":{"name":"C","type":"enum","symbols":["U","S","D"]}},{"name":"depth","type":"double"}]}"#).expect("parsing of canonical form cannot fail")
@@ -23,7 +23,7 @@ impl ::apache_avro::schema::AvroSchema for B {
 #[cfg(test)]
 #[test]
 fn test_b_avro_schema_impl() {
-    <B as ::apache_avro::schema::AvroSchema>::get_schema();
+    <B as ::apache_avro::AvroSchema>::get_schema();
 }
 
 /// Auto-generated type for unnamed Avro union variants.
@@ -164,7 +164,7 @@ impl<'de> serde::Deserialize<'de> for UnionLongDoubleB {
 pub struct A {
     pub item: Option<UnionLongDoubleB>,
 }
-impl ::apache_avro::schema::AvroSchema for A {
+impl ::apache_avro::AvroSchema for A {
     fn get_schema() -> ::apache_avro::schema::Schema {
         static SCHEMA: ::std::sync::LazyLock::<apache_avro::Schema> = ::std::sync::LazyLock::new(|| {
             ::apache_avro::schema::Schema::parse_str(r#"{"name":"A","type":"record","fields":[{"name":"item","type":["null","long","double",{"name":"B","type":"record","fields":[{"name":"pass","type":"long"},{"name":"direction","type":{"name":"C","type":"enum","symbols":["U","S","D"]}},{"name":"depth","type":"double"}]}]}]}"#).expect("parsing of canonical form cannot fail")
@@ -175,5 +175,5 @@ impl ::apache_avro::schema::AvroSchema for A {
 #[cfg(test)]
 #[test]
 fn test_a_avro_schema_impl() {
-    <A as ::apache_avro::schema::AvroSchema>::get_schema();
+    <A as ::apache_avro::AvroSchema>::get_schema();
 }

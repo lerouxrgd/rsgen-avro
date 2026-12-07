@@ -7,7 +7,7 @@ pub enum UnionStringLongDoubleBooleanBytes {
     Long(i64),
     Double(f64),
     Boolean(bool),
-    Bytes(#[serde(with = "apache_avro::serde_avro_bytes")] Vec<u8>),
+    Bytes(#[serde(with = "apache_avro::serde::bytes")] Vec<u8>),
 }
 
 impl From<String> for UnionStringLongDoubleBooleanBytes {

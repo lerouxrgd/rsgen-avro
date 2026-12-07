@@ -4,7 +4,9 @@
   "namespace": "com.test",
   "fields": [ {
     "name": "extra",
-    "type": "map",
-    "values" : [ "null", "string", "long", "double", "boolean", "bytes" ]
+    "type": {
+      "type": "map",
+      "values" : [ "null", "string", "long", "double", "boolean", "bytes" ]
+    }
   } ]
 }

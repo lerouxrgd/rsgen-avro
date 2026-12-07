@@ -2,7 +2,7 @@ use rsgen_avro::{Generator, Source};
 
 #[test]
 #[should_panic(
-    expected = r#"Avro error: `default`'s value type of field "m_f64" in "User" must be "{\"type\":\"array\",\"items\":\"double\"}""#
+    expected = r#"Avro error: `default`'s value type of field `m_f64` in `User` must be a `{"type":"array","items":"double"}`. Got: Object {}"#
 )]
 fn bad_default_for_array() {
     let raw_schema = r#"
@@ -25,7 +25,7 @@ fn bad_default_for_array() {
 
 #[test]
 #[should_panic(
-    expected = r#"Avro error: `default`'s value type of field "m_f64" in "User" must be "{\"type\":\"map\",\"values\":\"double\"}""#
+    expected = r#"Avro error: `default`'s value type of field `m_f64` in `User` must be a `{"type":"map","values":"double"}`. Got: Array []"#
 )]
 fn bad_default_for_map() {
     let raw_schema = r#"
@@ -48,7 +48,7 @@ fn bad_default_for_map() {
 
 #[test]
 #[should_panic(
-    expected = r#"Avro error: `default`'s value type of field "m_f64" in "User" must be "{\"name\":\"Inner\",\"type\":\"record\",\"fields\":[{\"name\":\"a\",\"type\":\"boolean\"}]}""#
+    expected = r#"Avro error: `default`'s value type of field `m_f64` in `User` must be a `{"name":"Inner","type":"record","fields":[{"name":"a","type":"boolean"}]}`. Got: Array []"#
 )]
 fn bad_default_for_record() {
     let raw_schema = r#"
