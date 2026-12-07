@@ -1,7 +1,8 @@
 #[rustfmt::skip]
 mod schemas;
 
-use apache_avro::schema::Name;
+use apache_avro::AvroSchema;
+use apache_avro::schema::{Name, Schema};
 use pretty_assertions::assert_eq;
 use rsgen_avro::{Error, FieldOverride, Generator, ImplementAvroSchema, Result, Source};
 
@@ -63,6 +64,17 @@ fn gen_simple_with_schema_impl() {
             .build()
             .unwrap(),
     );
+}
+
+#[test]
+fn copied_build_schema_keeps_defaults_docs_and_logical_types() {
+    let source = std::fs::read_to_string("tests/schemas/simple_with_schemas_impl.avsc").unwrap();
+    let expected = serde_json::to_value(Schema::parse_str(&source).unwrap()).unwrap();
+
+    let embedded =
+        serde_json::to_value(schemas::simple_with_schemas_impl::Test::get_schema()).unwrap();
+
+    assert_eq!(expected, embedded);
 }
 
 #[test]

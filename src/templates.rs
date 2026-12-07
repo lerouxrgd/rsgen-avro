@@ -107,7 +107,7 @@ impl Default for {{ name }} {
 impl ::apache_avro::AvroSchema for {{ name }} {
     fn get_schema() -> ::apache_avro::schema::Schema {
         static SCHEMA: ::std::sync::LazyLock::<apache_avro::Schema> = ::std::sync::LazyLock::new(|| {
-            ::apache_avro::schema::Schema::parse_str(r#"{{ schema }}"#).expect("parsing of canonical form cannot fail")
+            ::apache_avro::schema::Schema::parse_str(r{{ schema_hashes }}"{{ schema }}"{{ schema_hashes }}).expect("parsing of the embedded schema cannot fail")
         });
         SCHEMA.clone()
     }
@@ -322,6 +322,11 @@ fn sanitize(mut s: String) -> String {
     } else {
         s
     }
+}
+
+fn raw_string_hashes(s: &str) -> String {
+    let longest = s.split(|c| c != '#').map(str::len).max().unwrap_or(0);
+    "#".repeat(longest + 1)
 }
 
 macro_rules! err (
@@ -650,23 +655,19 @@ impl Templater {
             ctx.insert("derive_builders", &self.derive_builders);
             ctx.insert("derive_schemas", &self.derive_schemas);
             ctx.insert("impl_schemas", &self.impl_schemas);
-            let mut canonical_form = None;
             if self.impl_schemas {
                 let schemata = gen_state
                     .schemata_by_name
                     .values()
                     .cloned()
                     .collect::<Vec<_>>();
-                let unchecked = schema
-                    .independent_canonical_form(&schemata)
-                    .expect("This has already been parsed before");
-                if unchecked.contains("#\"") {
-                    // Only check this if impl_schemas is true, because otherwise it doesn't matter
-                    return Err(Error::Schema("implement_avro_schema is set to CopyBuildSchema but canonical form contains '#'".to_string()));
-                }
-                canonical_form = Some(unchecked);
+                let mut denormalized = schema.clone();
+                denormalized.denormalize(&schemata)?;
+                let json = serde_json::to_string(&denormalized)
+                    .map_err(|e| Error::Schema(e.to_string()))?;
+                ctx.insert("schema_hashes", &raw_string_hashes(&json));
+                ctx.insert("schema", &json);
             }
-            ctx.insert("schema", &canonical_form);
             if !self.extra_derives.is_empty() {
                 ctx.insert("extra_derives", &self.extra_derives.join(", "));
             }

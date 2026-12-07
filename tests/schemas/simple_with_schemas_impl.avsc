@@ -1,8 +1,10 @@
 {
   "type": "record",
   "name": "test",
+  "doc": "\"#important\"",
   "fields": [
     {"name": "a", "type": "long", "default": 42},
-    {"name": "b", "type": "string"}
+    {"name": "b", "type": "string", "doc": "Kept in the embedded schema"},
+    {"name": "c", "type": {"type": "long", "logicalType": "timestamp-millis"}}
   ]
 }

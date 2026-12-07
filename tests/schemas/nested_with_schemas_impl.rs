@@ -15,7 +15,7 @@ pub struct B {
 impl ::apache_avro::AvroSchema for B {
     fn get_schema() -> ::apache_avro::schema::Schema {
         static SCHEMA: ::std::sync::LazyLock::<apache_avro::Schema> = ::std::sync::LazyLock::new(|| {
-            ::apache_avro::schema::Schema::parse_str(r#"{"name":"B","type":"record","fields":[{"name":"pass","type":"long"},{"name":"direction","type":{"name":"C","type":"enum","symbols":["U","S","D"]}},{"name":"depth","type":"double"}]}"#).expect("parsing of canonical form cannot fail")
+            ::apache_avro::schema::Schema::parse_str(r#"{"type":"record","name":"B","fields":[{"name":"pass","type":"long"},{"name":"direction","type":{"type":"enum","name":"C","symbols":["U","S","D"]}},{"name":"depth","type":"double"}]}"#).expect("parsing of the build schema cannot fail")
         });
         SCHEMA.clone()
     }
@@ -167,7 +167,7 @@ pub struct A {
 impl ::apache_avro::AvroSchema for A {
     fn get_schema() -> ::apache_avro::schema::Schema {
         static SCHEMA: ::std::sync::LazyLock::<apache_avro::Schema> = ::std::sync::LazyLock::new(|| {
-            ::apache_avro::schema::Schema::parse_str(r#"{"name":"A","type":"record","fields":[{"name":"item","type":["null","long","double",{"name":"B","type":"record","fields":[{"name":"pass","type":"long"},{"name":"direction","type":{"name":"C","type":"enum","symbols":["U","S","D"]}},{"name":"depth","type":"double"}]}]}]}"#).expect("parsing of canonical form cannot fail")
+            ::apache_avro::schema::Schema::parse_str(r#"{"type":"record","name":"A","fields":[{"name":"item","type":["null","long","double",{"type":"record","name":"B","fields":[{"name":"pass","type":"long"},{"name":"direction","type":{"type":"enum","name":"C","symbols":["U","S","D"]}},{"name":"depth","type":"double"}]}]}]}"#).expect("parsing of the build schema cannot fail")
         });
         SCHEMA.clone()
     }
