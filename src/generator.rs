@@ -74,7 +74,7 @@ impl Generator {
                     }));
                 }
                 for path in paths {
-                    let path = path.map_err(|e| e.into_error())?;
+                    let path = path.map_err(std::io::Error::from)?;
                     if !path.is_dir() {
                         raw_schemas.push(fs::read_to_string(path)?);
                     }

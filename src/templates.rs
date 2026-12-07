@@ -42,21 +42,21 @@ pub struct {{ name }} {
     {%- endfor %}
     {%- endif %}
     {%- set type = types[f] %}
-    {%- set cleaned = f | trim_start_matches(pat="r#") %}
+    {%- set cleaned = f | trim_start(pat="r#") %}
     {%- if cleaned != originals[f] %}
     #[serde(rename = "{{ originals[f] }}")]
     {%- endif %}
-    {%- if nullable and not type is starting_with("Option<") %}
+    {%- if nullable and not type is starting_with(pat="Option<") %}
     #[serde(deserialize_with = "nullable_{{ name|lower }}_{{ f }}")]
     {%- endif %}
-    {%- if nullable and not type is starting_with("Option<") and serde_with is containing(f) %}
+    {%- if nullable and not type is starting_with(pat="Option<") and serde_with is containing(pat=f) %}
     #[serde(serialize_with = "{{ serde_with[f] }}::serialize")]
     {%- endif %}
-    {%- if not nullable and serde_with is containing(f) %}
+    {%- if not nullable and serde_with is containing(pat=f) %}
     #[serde(with = "{{ serde_with[f] }}")]
     {%- endif %}
-    {%- if defaults is containing(f) and not fields | length == defaults | length %}
-    #[serde(default = "default_{{ name | lower }}_{{ f | lower | trim_start_matches(pat="r#") }}")]
+    {%- if defaults is containing(pat=f) and not fields | length == defaults | length %}
+    #[serde(default = "default_{{ name | lower }}_{{ f | lower | trim_start(pat="r#") }}")]
     {%- endif %}
     pub {{ f }}: {{ type }},
     {%- endfor %}
@@ -64,7 +64,7 @@ pub struct {{ name }} {
 
 {%- for f in fields %}
 {%- set type = types[f] %}
-{%- if nullable and not type is starting_with("Option<") %}
+{%- if nullable and not type is starting_with(pat="Option<") %}
 {# #}
 #[inline(always)]
 fn nullable_{{ name|lower }}_{{ f }}<'de, D>(deserializer: D) -> Result<{{ type }}, D::Error>
@@ -72,23 +72,23 @@ where
     D: serde::Deserializer<'de>,
 {
     use serde::Deserialize;
-    {%- if serde_with is containing(f) %}
+    {%- if serde_with is containing(pat=f) %}
     #[derive(serde::Deserialize)]
     struct Wrapper(#[serde(with = "{{ serde_with[f] }}")] {{ type }});
     let opt = Option::<Wrapper>::deserialize(deserializer)?.map(|w| w.0);
     {%- else %}
     let opt = Option::deserialize(deserializer)?;
     {%- endif %}
-    Ok(opt.unwrap_or_else(|| default_{{ name | lower }}_{{ f | lower | trim_start_matches(pat="r#") }}() ))
+    Ok(opt.unwrap_or_else(|| default_{{ name | lower }}_{{ f | lower | trim_start(pat="r#") }}() ))
 }
 {%- endif %}
 {%- endfor %}
 
 {%- for f in fields %}
-{%- if defaults is containing(f) %}
+{%- if defaults is containing(pat=f) %}
 {# #}
 #[inline(always)]
-fn default_{{ name | lower }}_{{ f | lower | trim_start_matches(pat="r#") }}() -> {{ types[f] }} { {{ defaults[f] }} }
+fn default_{{ name | lower }}_{{ f | lower | trim_start(pat="r#") }}() -> {{ types[f] }} { {{ defaults[f] }} }
 {%- endif %}
 {%- endfor %}
 {%- if fields | length == defaults | length %}
@@ -97,7 +97,7 @@ impl Default for {{ name }} {
     fn default() -> {{ name }} {
         {{ name }} {
             {%- for f in fields %}
-            {{ f }}: default_{{ name | lower }}_{{ f | lower | trim_start_matches(pat="r#") }}(),
+            {{ f }}: default_{{ name | lower }}_{{ f | lower | trim_start(pat="r#") }}(),
             {%- endfor %}
         }
     }
@@ -258,7 +258,7 @@ impl<'de> serde::Deserialize<'de> for {{ name }} {
             {%- for v in visitors %}
             {%- if v.serde_visitor %}
 
-            fn visit_{{ v.serde_visitor | replace(from="&[u8]", to="bytes") | trim_start_matches(pat="&") }}<E>(self, value: {{ v.serde_visitor }}) -> Result<Self::Value, E>
+            fn visit_{{ v.serde_visitor | replace(from="&[u8]", to="bytes") | trim_start(pat="&") }}<E>(self, value: {{ v.serde_visitor }}) -> Result<Self::Value, E>
             where
                 E: serde::de::Error,
             {
@@ -572,9 +572,7 @@ pub struct Templater {
 impl Templater {
     /// Creates a new `Templater.`
     pub fn new() -> Result<Templater> {
-        let dir = tempfile::tempdir()?;
-        let mut tera = Tera::new(&format!("{}", dir.path().join("*").display()))?;
-
+        let mut tera = Tera::new();
         tera.add_raw_template(RECORD_TERA, RECORD_TEMPLATE)?;
         tera.add_raw_template(ENUM_TERA, ENUM_TEMPLATE)?;
         tera.add_raw_template(FIXED_TERA, FIXED_TEMPLATE)?;
